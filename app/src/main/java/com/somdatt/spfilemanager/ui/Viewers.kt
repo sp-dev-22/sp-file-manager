@@ -1151,6 +1151,9 @@ fun TextViewerScreen(file: File, onBack: () -> Unit) {
                             .fillMaxWidth()
                             .weight(1f)
                     ) {
+                        // Capture before nested scopes shadow the receiver
+                        // (LazyColumn's scope also has maxHeight semantics).
+                        val boxMaxHeight = maxHeight
                         val contentWidth = if (wrap) {
                             maxWidth
                         } else {
@@ -1169,7 +1172,7 @@ fun TextViewerScreen(file: File, onBack: () -> Unit) {
                                 state = listState,
                                 modifier = Modifier
                                     .width(contentWidth)
-                                    .height(maxHeight),
+                                    .height(boxMaxHeight),
                                 contentPadding = PaddingValues(vertical = 8.dp),
                             ) {
                                 itemsIndexed(
