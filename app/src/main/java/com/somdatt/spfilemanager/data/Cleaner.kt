@@ -122,13 +122,22 @@ object Cleaner {
         roots: List<File>,
         onProgress: ((Int) -> Unit)? = null,
     ): List<DuplicateGroup> {
+        // Cache each size during the walk so grouping never stats again.
+        val sizes = HashMap<String, Long>()
         val all = Scanner.walkFiles(
             roots,
             limit = Scanner.MAX_SCAN_VISITED,
             onProgress = onProgress,
-        ) { it.length() > 0 }
+        ) { file ->
+            val length = file.length()
+            if (length > 0) {
+                sizes[file.absolutePath] = length
+                true
+            } else false
+        }
 
-        val bySize = all.groupBy { it.length() }.filterValues { it.size > 1 }
+        val bySize = all.groupBy { sizes[it.absolutePath] ?: 0L }
+            .filterValues { it.size > 1 }
         val groups = mutableListOf<DuplicateGroup>()
         var hashed = 0
         for ((size, sameSize) in bySize) {
@@ -179,9 +188,10 @@ object Cleaner {
     fun deleteDuplicates(
         groups: List<DuplicateGroup>,
         selected: Set<String>,
+        onProgress: ((OpProgress) -> Unit)? = null,
     ): OpResult {
-        var ok = 0
-        var fail = 0
+        // Plan first so progress knows the total before deleting starts.
+        val plan = mutableListOf<File>()
         var keptForSafety = 0
         for (group in groups) {
             val existing = group.files.filter { it.exists() }
@@ -192,29 +202,72 @@ object Cleaner {
                 toDelete = toDelete.drop(1)
                 keptForSafety++
             }
-            for (file in toDelete) {
-                if (FileOps.deleteRecursive(file)) ok++ else fail++
-            }
+            plan.addAll(toDelete)
         }
+
+        var ok = 0
+        var fail = 0
+        var completed = 0
+        var lastPercent = -1
+        var lastCurrent = -1
+        fun emit(currentName: String, finished: Boolean = false) {
+            val callback = onProgress ?: return
+            val rawPercent = when {
+                finished -> 100
+                plan.isNotEmpty() -> completed * 100 / plan.size
+                else -> 0
+            }
+            val percent = maxOf(
+                lastPercent,
+                rawPercent.coerceIn(0, if (finished) 100 else 99),
+            )
+            if (!finished && percent == lastPercent && completed == lastCurrent) return
+            lastPercent = percent
+            lastCurrent = completed
+            callback(OpProgress("Deleting", completed, plan.size, percent, currentName))
+        }
+        emit(plan.firstOrNull()?.name ?: "")
+        for (file in plan) {
+            if (FileOps.deleteRecursive(file)) ok++ else fail++
+            completed++
+            emit(file.name)
+        }
+        emit(plan.lastOrNull()?.name ?: "", finished = true)
+
         val base = when {
+            ok == 0 && fail == 0 -> "No duplicates deleted"
             fail == 0 -> "Deleted $ok duplicate(s) ✓"
-            ok == 0 -> "Delete failed — permission check karo"
+            ok == 0 -> "Delete failed — check permission"
             else -> "Deleted $ok duplicate(s), $fail failed"
         }
         val msg = if (keptForSafety > 0) {
-            "$base (har group ki 1 copy safety ke liye rakhi)"
+            "$base (1 copy of each group kept for safety)"
         } else base
         return OpResult(ok, fail, msg)
     }
 
+    /** Delete plain files/folders with progress (delegates to [FileOps]). */
+    fun deleteFiles(
+        files: List<File>,
+        onProgress: ((OpProgress) -> Unit)? = null,
+    ): OpResult = FileOps.delete(files, onProgress)
+
     // -- Large files ---------------------------------------------------------
 
     fun scanLargeFiles(roots: List<File>, onProgress: ((Int) -> Unit)? = null): List<File> {
+        // Cache each size during the walk so sorting never stats again.
+        val sizes = HashMap<String, Long>()
         val all = Scanner.walkFiles(
             roots,
             limit = Scanner.MAX_SCAN_VISITED,
             onProgress = onProgress,
-        ) { it.length() >= Scanner.LARGE_FILE_MIN_BYTES }
-        return all.sortedByDescending { it.length() }.take(300)
+        ) { file ->
+            val length = file.length()
+            if (length >= Scanner.LARGE_FILE_MIN_BYTES) {
+                sizes[file.absolutePath] = length
+                true
+            } else false
+        }
+        return all.sortedByDescending { sizes[it.absolutePath] ?: 0L }.take(300)
     }
 }
