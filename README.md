@@ -1,96 +1,123 @@
 # SP File Manager
 
-Ek halka, tez Android file manager — **SP Launcher se alag app**, taaki
-Launcher halka aur stable rahe. Kotlin + Jetpack Compose (Material 3),
-koi third-party library nahi (no Coil, no Media3) — sab Android ke
-inbuilt APIs se.
+A light, fast Android file manager — a **separate app from SP Launcher**,
+so the Launcher stays light and stable. Kotlin + Jetpack Compose
+(Material 3), no third-party libraries (no Coil, no Media3) — everything
+uses Android's built-in APIs.
 
-**Version:** 1.0.0 (versionCode 1) · **Package:** `com.SomdattPrajapat.SpFileManager`
-**Min Android:** 8.0 (API 26) · Android 12 Go / kam RAM par chalne ke hisaab se banaya gaya hai.
+**Version:** 1.0.1 (versionCode 2) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
 
-## Features (v1.0.0)
+## What's new in v1.0.1
 
-- **Files browsing** — Internal Storage + SD Card (jo volume mile), folder
-  navigation, breadcrumb path, back handling.
+- **Much faster folder browsing** — opening a folder reads only its direct
+  children (subfolders are scanned only when you open them); file rows use
+  cached metadata, and categories come from MediaStore for every kind.
+- **Player controls fixed** — video/audio controls no longer hide under
+  the Android navigation bar.
+- **10-second skip** — double-tap left/right on video, plus
+  Replay 10 / Forward 10 buttons in both players.
+- **Audio sleep timer** — Off / 5 / 10 / 15 / 30 / 45 / 60 minutes with a
+  visible countdown; works in the background.
+- **Video lock** — lock playback so taps, gestures and the back button
+  don't interrupt it.
+- **Better PDF viewer** — page slider, zoom in/out buttons, sharper
+  rendering (re-renders at higher resolution when zoomed), fit-to-width.
+- **Better text viewer** — find in file with match highlighting and
+  next/previous, word-wrap toggle, line-numbers toggle.
+- **Progress for Copy / Move / Delete** — a progress bar with counts like
+  "Moving… 9/10 | 90%" and the current file name.
+- **English UI** throughout, with one global typography system.
+
+## Features
+
+- **Files browsing** — Internal Storage + SD Card, folder navigation,
+  breadcrumb path, back handling. Lazy: only the opened folder's direct
+  children are read.
 - **Categories** — Images, Videos, Audio, Documents (PDF/Text), Downloads,
-  APK Files, Large Files. MediaStore pehle, phir filesystem scan fallback.
-- **File operations** — Copy, Move (cut → folder me jaakar "Yahan Paste
-  karo"), Rename, Delete (confirm ke saath), Share (FileProvider),
-  New Folder, multi-select (long-press), Search (current folder ke andar
-  recursive), Sort (naam/date/size, ulta-seedha toggle).
-- **Image Viewer** — pinch zoom + pan, double-tap zoom, swipe se
-  agli-pichli photo, details (dimensions/size/date).
+  APK Files, Large Files — from MediaStore, with a bounded filesystem
+  fallback only when needed.
+- **File operations** — Copy, Move (cut → open a folder → "Paste here"),
+  Rename, Delete (with confirmation), Share (FileProvider), New Folder,
+  multi-select (long-press), Search (recursive, on demand), Sort
+  (name/date/size with direction toggle), progress dialog for
+  copy/move/delete.
+- **Image Viewer** — pinch zoom + pan, double-tap zoom, swipe to
+  next/previous photo, details (dimensions/size/date).
 - **Video Player** — framework VideoView/MediaPlayer, play/pause, seek bar,
-  fullscreen (landscape + system bars hide), speed control
-  (0.5x–2x), left swipe = brightness, right swipe = volume.
-  MKV jaise format phone ke codec par nirbhar hain (Media3 v1.1+ me socha jayega).
-- **Audio Player** — MediaPlayer, play/pause, seek, next/previous,
-  playlist, **background play** foreground service + notification
-  controls (Previous / Play-Pause / Next / Stop) ke saath.
-- **PDF Viewer** — framework PdfRenderer, page swipe, pinch zoom,
-  page number, go-to-page.
-- **Text Viewer/Editor** — .txt aur common text files kholo, edit karo,
-  save karo, font size +/-. 2 MB se badi file sirf dikhegi (edit band,
-  taaki file kharab na ho).
-- **Cleaner (safe wala)** — bina puche kuch delete nahi hota:
+  10s skip (buttons + double-tap), fullscreen, speed control (0.5x–2x),
+  left swipe = brightness, right swipe = volume, lock mode.
+  Formats like MKV depend on the phone's codecs (Media3 may come later).
+- **Audio Player** — MediaPlayer, play/pause, seek, 10s skip,
+  next/previous, playlist, sleep timer, **background play** with a
+  foreground service + notification controls.
+- **PDF Viewer** — framework PdfRenderer, page swipe, page slider,
+  pinch zoom + zoom buttons, page number, go-to-page.
+- **Text Viewer/Editor** — open .txt and common text files, find in file,
+  word wrap and line numbers toggles, edit and save, font size +/-.
+  Files over 2 MB are view-only so they can't be corrupted.
+- **Cleaner (safe)** — nothing is ever deleted without asking:
   - *Empty Folder Remover* — scan, list, select, confirm, delete.
-  - *Duplicate Files* — size + SHA-256 hash se pakke duplicate, preview
-    ke saath; **har group ki 1 copy hamesha rakhi jati hai** (UI aur code
-    dono me guard hai).
-  - *Large Files* — 10 MB+ files, sabse badi pehle.
-  - Cleaner `Android/data` aur `Android/obb` ko kabhi haath nahi lagata.
-- **Open with / Install** — unknown type par Open with / Share; APK tap
-  karne par Install ka option (system installer).
+  - *Duplicate Files* — exact duplicates by size + SHA-256 hash, with
+    preview; **one copy of every group is always kept** (guarded in both
+    UI and code).
+  - *Large Files* — 10 MB+, largest first.
+  - The cleaner never touches `Android/data` or `Android/obb`.
+- **Open with / Install** — unknown types get Open with / Share; tapping
+  an APK offers Install (system installer).
 - **Home screen** — storage usage (free/total + progress bar), category
   tiles, Internal/SD entry, Cleaner entry, About / What's New.
 
-## Permission kyun chahiye?
+## Why the permission?
 
-File manager ko saare folder dekhne ke liye Android 11+ par
-**All Files Access** (`MANAGE_EXTERNAL_STORAGE`) chahiye — ye sirf isi
-app ko milta hai, Launcher ko nahi. Bina iske app khulega, samjhayega,
-aur Photos/Videos/Audio permission se Categories chalengi, lekin kuch
-folder khaali dikh sakte hain. App GitHub Releases se milta hai
-(Play Store par nahi), isliye ye permission declaration wala chakkar nahi hai.
+To see every folder, a file manager needs **All Files Access**
+(`MANAGE_EXTERNAL_STORAGE`) on Android 11+ — granted only to this app,
+not to the Launcher. Without it the app still opens, explains, and
+Categories work with the Photos/Videos/Audio permissions, but some
+folders may look empty. The app is distributed via GitHub Releases
+(not the Play Store), so there is no permission-declaration process.
 
 ## Build
 
-GitHub Actions hi build karta hai (`.github/workflows/build-apk.yml`):
-main par push → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.0.apk` release (tag `v1.0.0`) + rolling
-`apk-latest` release. Naye repo me `DEBUG_KEYSTORE_BASE64` secret nahi
-hai, isliye pehla build throwaway debug key se sign hoga.
+GitHub Actions builds it (`.github/workflows/build-apk.yml`):
+push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
+`sp-file-manager-v1.0.1.apk` release (tag `v1.0.1`) + rolling
+`apk-latest` release.
 
-Local build (Android Studio / SDK ho to): `gradle assembleDebug`
+Local build (with Android Studio / SDK): `gradle assembleDebug`
 (compileSdk 37.2, targetSdk 37, Java 11).
 
-## Phone-test checklist (v1.0.0)
+## Phone-test checklist (v1.0.1)
 
-1. App khule, Home par storage card (free/total) aur categories dikhein.
-2. Permission card aaye to "All Files Access do" → Settings se allow →
-   wapas aane par card gayab, Internal Storage khule.
-3. Folder ke andar jao, breadcrumb se wapas aao, back button sahi chale.
-4. Long-press se multi-select → Copy → doosre folder me "Yahan Paste
-   karo"; Move ke saath bhi wahi; Rename, New Folder, Delete (confirm).
-5. Search: folder ke andar koi file naam se dhundho; Sort naam/date/size badlo.
-6. Photo kholo — pinch zoom, swipe agli photo, details.
-7. Video kholo — play/pause, seek, speed, fullscreen, left/right swipe
-   brightness/volume.
-8. Gaana kholo — play, Home dabakar background me chale, notification se
-   pause/next; playlist se doosra gaana.
-9. PDF kholo — page swipe, zoom, page number tap karke go-to-page.
-10. .txt kholo — edit karke save, font bada/chhota; bina save back par warning.
-11. Cleaner: Empty Folders scan → select → confirm delete; Duplicates
-    scan → har group ki 1 copy rakhi dikhe → delete ke baad jagah khaali;
-    Large Files list size ke order me.
-12. APK file tap → Install option; unknown file tap → Open with / Share.
+1. Open a folder with many subfolders — the list appears quickly; opening
+   a subfolder loads only that folder. Scrolling stays smooth.
+2. Open each category (Images, Videos, Audio, Documents, Downloads, APK,
+   Large Files) — lists load fast and look right.
+3. Copy several files (include one large video) and paste elsewhere —
+   progress shows "Copying… n/total | %" and reaches 100% at the end.
+   Repeat with Move and with multi-Delete ("Deleting…").
+4. Play a video — all controls (play, seek, skip, lock, fullscreen) are
+   fully visible above the navigation bar, portrait and landscape.
+5. Video: double-tap left/right = -10s/+10s with indicator; Replay 10 /
+   Forward 10 buttons work; lock the video — taps and back do nothing —
+   then unlock with the lock icon.
+6. Play audio — controls above the navigation bar; -10s/+10s buttons;
+   set a 5-minute sleep timer, leave the app, playback pauses when the
+   countdown ends; cancel/change the timer and see the countdown.
+7. Open a PDF — page slider jumps pages, zoom buttons and pinch zoom are
+   sharp, fit-to-width at 100%, go-to-page works.
+8. Open a text file — search a word, next/previous jumps between
+   highlighted matches; wrap and line-number toggles work; edit + save.
+9. Cleaner: delete from each tab — progress dialog shows counts/percent;
+   duplicates still always keep one copy.
+10. Check the whole UI is in English and text sizes look consistent.
 
-## Aage (v1.1 socha gaya hai)
+## Planned for v1.1
 
-ZIP banana/kholna, Recycle Bin, **Hide Files** (dot-files chhupana +
-fingerprint wala hidden vault), Recent/Favorites, dual-pane.
+ZIP create/extract, Recycle Bin, **Hide Files** (dot-files hidden +
+fingerprint-protected hidden vault), Recent/Favorites, dual-pane.
 
 ## License
 
-[PolyForm Noncommercial License 1.0.0](LICENSE) — personal use ke liye
-free, commercial use mana hai. Copyright 2026 Somdatt Prajapat.
+[PolyForm Noncommercial License 1.0.0](LICENSE) — free for personal use,
+commercial use not permitted. Copyright 2026 Somdatt Prajapat.
