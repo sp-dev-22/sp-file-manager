@@ -1,5 +1,7 @@
 package com.somdatt.spfilemanager.ui
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,11 +11,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,15 +48,17 @@ import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -75,13 +83,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.somdatt.spfilemanager.data.FileEntry
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Thumbnails
 import java.io.File
@@ -101,7 +110,7 @@ fun FileListScreen(
     title: String,
     browseDir: File?,
     breadcrumb: List<File>,
-    loadFiles: suspend () -> List<File>,
+    loadFiles: suspend () -> List<FileEntry>,
     clipboard: ClipboardState?,
     onClipboardChange: (ClipboardState?) -> Unit,
     onOpenDir: (File) -> Unit,
@@ -112,8 +121,11 @@ fun FileListScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    // Progress callbacks arrive on the IO thread; post them to the main
+    // thread before touching Compose state.
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var files by remember { mutableStateOf<List<File>>(emptyList()) }
+    var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
@@ -122,21 +134,23 @@ fun FileListScreen(
 
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var searchResults by remember { mutableStateOf<List<File>?>(null) }
+    var searchResults by remember { mutableStateOf<List<FileEntry>?>(null) }
     var searching by remember { mutableStateOf(false) }
 
     var sortField by remember { mutableStateOf(SortField.NAME) }
     var ascending by remember { mutableStateOf(true) }
 
-    var renameTarget by remember { mutableStateOf<File?>(null) }
-    var deleteTargets by remember { mutableStateOf<List<File>?>(null) }
-    var detailsTarget by remember { mutableStateOf<File?>(null) }
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
+    var detailsTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<OpProgress?>(null) }
+    var progressActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(refreshKey, browseDir?.absolutePath, title) {
         loading = true
-        files = withContext(Dispatchers.IO) { loadFiles() }
+        entries = withContext(Dispatchers.IO) { loadFiles() }
         loading = false
     }
 
@@ -150,28 +164,34 @@ fun FileListScreen(
         searching = true
         val q = query
         searchResults = withContext(Dispatchers.IO) {
-            if (browseDir != null) Scanner.search(browseDir, q)
-            else files.filter { it.name.lowercase(Locale.ROOT).contains(q.lowercase(Locale.ROOT)) }
+            if (browseDir != null) {
+                Scanner.search(browseDir, q)
+            } else {
+                val needle = q.lowercase(Locale.ROOT)
+                entries.filter { it.name.lowercase(Locale.ROOT).contains(needle) }
+            }
         }
         searching = false
     }
 
-    val baseList = searchResults ?: files
+    val baseList = searchResults ?: entries
     val display = remember(baseList, sortField, ascending) {
-        val comparator: Comparator<File> = when (sortField) {
+        // Cached entry fields only — sorting never stats the filesystem.
+        val fieldComparator: Comparator<FileEntry> = when (sortField) {
             SortField.NAME -> compareBy { it.name.lowercase(Locale.ROOT) }
-            SortField.DATE -> compareBy { it.lastModified() }
-            SortField.SIZE -> compareBy { it.length() }
+            SortField.DATE -> compareBy { it.lastModified }
+            SortField.SIZE -> compareBy { it.size }
         }
-        val sorted = baseList.sortedWith(comparator)
-        val ordered = if (ascending) sorted else sorted.reversed()
+        val directed = if (ascending) fieldComparator else fieldComparator.reversed()
         // Folders always first, whatever the sort.
-        ordered.sortedByDescending { it.isDirectory }
+        baseList.sortedWith(
+            compareByDescending<FileEntry> { it.isDirectory }.then(directed)
+        )
     }
 
-    fun selectedFiles(): List<File> {
-        val known = (files + (searchResults ?: emptyList())).distinctBy { it.absolutePath }
-        return known.filter { it.absolutePath in selected }
+    fun selectedEntries(): List<FileEntry> {
+        val known = (entries + (searchResults ?: emptyList())).distinctBy { it.path }
+        return known.filter { it.path in selected }
     }
 
     fun clearSelection() {
@@ -191,53 +211,109 @@ fun FileListScreen(
         }
     }
 
+    /**
+     * Copy / Move / Delete with the progress dialog ("Moving… 9/10 | 90%").
+     * [block] runs on IO and receives the progress callback to pass to
+     * FileOps; updates are posted back to the main thread.
+     */
+    fun runProgressOp(
+        verb: String,
+        total: Int,
+        block: ((OpProgress) -> Unit) -> String,
+        after: () -> Unit = {},
+    ) {
+        if (busy) return
+        busy = true
+        progressActive = true
+        progress = OpProgress(verb, 0, total, 0, "")
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                block { update ->
+                    mainHandler.post {
+                        if (progressActive) progress = update
+                    }
+                }
+            }
+            progressActive = false
+            progress = null
+            busy = false
+            after()
+            refreshKey++
+            snackbar.showSnackbar(message)
+        }
+    }
+
+    fun openEntry(entry: FileEntry) {
+        if (entry.isDirectory) {
+            onOpenDir(entry.file)
+        } else {
+            // Sibling list for the viewers: same kind only, converted to
+            // File at open time (never during composition).
+            val siblings = display
+                .filter { !it.isDirectory && it.kind == entry.kind }
+                .map { it.file }
+            onOpenFile(entry.file, siblings)
+        }
+    }
+
     Scaffold(
+        // Consume system-bar insets so the paste bar / FAB / snackbar
+        // never overlap the Android navigation bar (edge-to-edge is on).
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             if (selectionMode) {
                 SelectionTopBar(
                     count = selected.size,
                     onClose = { clearSelection() },
                     onCopy = {
-                        val sel = selectedFiles()
+                        val sel = selectedEntries()
                         if (sel.isNotEmpty()) {
-                            onClipboardChange(ClipboardState(sel, isMove = false))
+                            onClipboardChange(
+                                ClipboardState(sel.map { it.file }, isMove = false)
+                            )
                             clearSelection()
                             scope.launch {
                                 snackbar.showSnackbar(
-                                    "${sel.size} item copy — folder me jaakar Paste karo"
+                                    "${sel.size} item(s) ready to copy — " +
+                                        "open a folder and tap Paste"
                                 )
                             }
                         }
                     },
                     onCut = {
-                        val sel = selectedFiles()
+                        val sel = selectedEntries()
                         if (sel.isNotEmpty()) {
-                            onClipboardChange(ClipboardState(sel, isMove = true))
+                            onClipboardChange(
+                                ClipboardState(sel.map { it.file }, isMove = true)
+                            )
                             clearSelection()
                             scope.launch {
                                 snackbar.showSnackbar(
-                                    "${sel.size} item move — folder me jaakar Paste karo"
+                                    "${sel.size} item(s) ready to move — " +
+                                        "open a folder and tap Paste"
                                 )
                             }
                         }
                     },
                     onShare = {
-                        val sel = selectedFiles()
-                        if (sel.isNotEmpty()) FileOps.share(context, sel)
+                        val sel = selectedEntries()
+                        if (sel.isNotEmpty()) {
+                            FileOps.share(context, sel.map { it.file })
+                        }
                     },
                     onDelete = {
-                        val sel = selectedFiles()
+                        val sel = selectedEntries()
                         if (sel.isNotEmpty()) deleteTargets = sel
                     },
                     onSelectAll = {
-                        selected = display.map { it.absolutePath }.toSet()
+                        selected = display.map { it.path }.toSet()
                     },
                     onRename = {
-                        val sel = selectedFiles()
+                        val sel = selectedEntries()
                         if (sel.size == 1) renameTarget = sel.first()
                     },
                     onDetails = {
-                        val sel = selectedFiles()
+                        val sel = selectedEntries()
                         if (sel.size == 1) detailsTarget = sel.first()
                     },
                     canRenameOrDetails = selected.size == 1,
@@ -263,11 +339,14 @@ fun FileListScreen(
                 )
             }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar, modifier = Modifier.navigationBarsPadding())
+        },
         floatingActionButton = {
             if (browseDir != null && !selectionMode) {
                 ExtendedFloatingActionButton(
                     onClick = { showNewFolder = true },
+                    modifier = Modifier.navigationBarsPadding(),
                     icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                     text = { Text("New Folder") },
                 )
@@ -280,12 +359,14 @@ fun FileListScreen(
                     busy = busy,
                     onPaste = {
                         val clip = clipboard
-                        runOp(
-                            block = {
+                        runProgressOp(
+                            verb = if (clip.isMove) "Moving" else "Copying",
+                            total = clip.files.size,
+                            block = { onProgress ->
                                 if (clip.isMove) {
-                                    FileOps.move(clip.files, browseDir).message
+                                    FileOps.move(clip.files, browseDir, onProgress).message
                                 } else {
-                                    FileOps.copy(clip.files, browseDir).message
+                                    FileOps.copy(clip.files, browseDir, onProgress).message
                                 }
                             },
                             after = { onClipboardChange(null) },
@@ -310,15 +391,15 @@ fun FileListScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     placeholder = {
                         Text(
-                            if (browseDir != null) "Is folder ke andar search karo…"
-                            else "Naam se search karo…"
+                            if (browseDir != null) "Search inside this folder…"
+                            else "Search by name…"
                         )
                     },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear")
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
                             }
                         }
                     },
@@ -336,7 +417,10 @@ fun FileListScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator()
                             Spacer(Modifier.size(12.dp))
-                            Text(if (searching) "Search ho raha hai…" else "Loading…")
+                            Text(
+                                if (searching) "Searching…" else "Loading…",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         }
                     }
                 }
@@ -354,13 +438,13 @@ fun FileListScreen(
                             )
                             Spacer(Modifier.size(12.dp))
                             Text(
-                                if (searchResults != null) "Kuch nahi mila"
-                                else "Ye khaali hai",
+                                if (searchResults != null) "Nothing found"
+                                else "This is empty",
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             Text(
-                                "Agar file honi chahiye thi, to Home par " +
-                                    "All Files Access permission check karo.",
+                                "If files should be here, check the " +
+                                    "All Files Access permission on Home.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -368,58 +452,71 @@ fun FileListScreen(
                     }
                 }
                 else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        items(display, key = { it.absolutePath }) { file ->
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        // Bottom clearance for the FAB / paste bar so the
+                        // last row is never hidden behind them.
+                        contentPadding = PaddingValues(
+                            top = 4.dp,
+                            bottom = if (browseDir != null) 96.dp else 24.dp,
+                        ),
+                    ) {
+                        items(display, key = { it.path }) { entry ->
                             FileRow(
-                                file = file,
+                                entry = entry,
                                 selectionMode = selectionMode,
-                                isSelected = file.absolutePath in selected,
+                                isSelected = entry.path in selected,
                                 onClick = {
                                     if (selectionMode) {
-                                        selected = if (file.absolutePath in selected) {
-                                            selected - file.absolutePath
+                                        selected = if (entry.path in selected) {
+                                            selected - entry.path
                                         } else {
-                                            selected + file.absolutePath
+                                            selected + entry.path
                                         }
-                                    } else if (file.isDirectory) {
-                                        onOpenDir(file)
                                     } else {
-                                        onOpenFile(file, display.filter { it.isFile })
+                                        openEntry(entry)
                                     }
                                 },
                                 onLongClick = {
                                     selectionMode = true
-                                    selected = selected + file.absolutePath
+                                    selected = selected + entry.path
                                 },
                                 onMenuAction = { action ->
                                     when (action) {
-                                        RowAction.OPEN ->
-                                            if (file.isDirectory) onOpenDir(file)
-                                            else onOpenFile(file, display.filter { it.isFile })
-                                        RowAction.SHARE -> FileOps.share(context, listOf(file))
+                                        RowAction.OPEN -> openEntry(entry)
+                                        RowAction.SHARE ->
+                                            FileOps.share(context, listOf(entry.file))
                                         RowAction.COPY -> {
                                             onClipboardChange(
-                                                ClipboardState(listOf(file), isMove = false)
+                                                ClipboardState(
+                                                    listOf(entry.file),
+                                                    isMove = false,
+                                                )
                                             )
                                             scope.launch {
                                                 snackbar.showSnackbar(
-                                                    "Copy ready — folder me jaakar Paste karo"
+                                                    "Ready to copy — open a folder " +
+                                                        "and tap Paste"
                                                 )
                                             }
                                         }
                                         RowAction.MOVE -> {
                                             onClipboardChange(
-                                                ClipboardState(listOf(file), isMove = true)
+                                                ClipboardState(
+                                                    listOf(entry.file),
+                                                    isMove = true,
+                                                )
                                             )
                                             scope.launch {
                                                 snackbar.showSnackbar(
-                                                    "Move ready — folder me jaakar Paste karo"
+                                                    "Ready to move — open a folder " +
+                                                        "and tap Paste"
                                                 )
                                             }
                                         }
-                                        RowAction.RENAME -> renameTarget = file
-                                        RowAction.DELETE -> deleteTargets = listOf(file)
-                                        RowAction.DETAILS -> detailsTarget = file
+                                        RowAction.RENAME -> renameTarget = entry
+                                        RowAction.DELETE -> deleteTargets = listOf(entry)
+                                        RowAction.DETAILS -> detailsTarget = entry
                                     }
                                 },
                             )
@@ -436,15 +533,47 @@ fun FileListScreen(
 
     // -- Dialogs -------------------------------------------------------------
 
+    progress?.let { current ->
+        // Non-dismissable while the operation runs.
+        AlertDialog(
+            onDismissRequest = { /* wait for the operation to finish */ },
+            title = {
+                Text(
+                    "${current.verb}… ${current.current}/${current.total} | " +
+                        "${current.percent}%",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LinearProgressIndicator(
+                        progress = { current.percent / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (current.currentName.isNotEmpty()) {
+                        Text(
+                            current.currentName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
     renameTarget?.let { target ->
         NameDialog(
-            title = "Rename karo",
+            title = "Rename",
             initial = target.name,
             confirmLabel = "Rename",
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
                 renameTarget = null
-                runOp(block = { FileOps.rename(target, newName).message })
+                runOp(block = { FileOps.rename(target.file, newName).message })
             },
         )
     }
@@ -453,7 +582,7 @@ fun FileListScreen(
         NameDialog(
             title = "New Folder",
             initial = "",
-            confirmLabel = "Banao",
+            confirmLabel = "Create",
             onDismiss = { showNewFolder = false },
             onConfirm = { name ->
                 showNewFolder = false
@@ -465,12 +594,15 @@ fun FileListScreen(
     deleteTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
-            title = { Text("Delete karein?") },
+            title = {
+                Text("Delete?", style = MaterialTheme.typography.titleLarge)
+            },
             text = {
                 Column {
                     Text(
-                        "${targets.size} item hamesha ke liye delete ho jayenge. " +
-                            "Ye wapas nahi aayenge."
+                        "${targets.size} item(s) will be deleted permanently. " +
+                            "This cannot be undone.",
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.size(8.dp))
                     targets.take(5).forEach {
@@ -483,7 +615,7 @@ fun FileListScreen(
                     }
                     if (targets.size > 5) {
                         Text(
-                            "…aur ${targets.size - 5} item",
+                            "…and ${targets.size - 5} more item(s)",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -491,10 +623,14 @@ fun FileListScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val toDelete = targets
+                    val toDelete = targets.map { it.file }
                     deleteTargets = null
-                    runOp(
-                        block = { FileOps.delete(toDelete).message },
+                    runProgressOp(
+                        verb = "Deleting",
+                        total = toDelete.size,
+                        block = { onProgress ->
+                            FileOps.delete(toDelete, onProgress).message
+                        },
                         after = { clearSelection() },
                     )
                 }) {
@@ -534,7 +670,12 @@ private fun NormalTopBar(
     var moreMenu by remember { mutableStateOf(false) }
     TopAppBar(
         title = {
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleLarge,
+            )
         },
         navigationIcon = {
             IconButton(onClick = onBack) {
@@ -552,9 +693,9 @@ private fun NormalTopBar(
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                     SortField.entries.forEach { field ->
                         val label = when (field) {
-                            SortField.NAME -> "Naam se"
-                            SortField.DATE -> "Date se"
-                            SortField.SIZE -> "Size se"
+                            SortField.NAME -> "By name"
+                            SortField.DATE -> "By date"
+                            SortField.SIZE -> "By size"
                         }
                         DropdownMenuItem(
                             text = {
@@ -574,7 +715,7 @@ private fun NormalTopBar(
             }
             Box {
                 IconButton(onClick = { moreMenu = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options")
                 }
                 DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                     if (showNewFolder) {
@@ -584,7 +725,7 @@ private fun NormalTopBar(
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Select karo") },
+                        text = { Text("Select items") },
                         onClick = { moreMenu = false; onSelectMode() },
                     )
                     DropdownMenuItem(
@@ -613,10 +754,15 @@ private fun SelectionTopBar(
 ) {
     var moreMenu by remember { mutableStateOf(false) }
     TopAppBar(
-        title = { Text("$count selected") },
+        title = {
+            Text(
+                "$count selected",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
         navigationIcon = {
             IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Close, contentDescription = "Selection band karo")
+                Icon(Icons.Filled.Close, contentDescription = "Close selection")
             }
         },
         actions = {
@@ -634,11 +780,11 @@ private fun SelectionTopBar(
             }
             Box {
                 IconButton(onClick = { moreMenu = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More")
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More options")
                 }
                 DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                     DropdownMenuItem(
-                        text = { Text("Sab select karo") },
+                        text = { Text("Select all") },
                         onClick = { moreMenu = false; onSelectAll() },
                     )
                     if (canRenameOrDetails) {
@@ -670,8 +816,11 @@ private fun BreadcrumbRow(segments: List<File>, onBreadcrumb: (File) -> Unit) {
             val isLast = index == segments.lastIndex
             Text(
                 text = segment.name.ifEmpty { segment.absolutePath },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,
+                style = if (isLast) {
+                    MaterialTheme.typography.titleSmall
+                } else {
+                    MaterialTheme.typography.bodyMedium
+                },
                 color = if (isLast) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -683,6 +832,7 @@ private fun BreadcrumbRow(segments: List<File>, onBreadcrumb: (File) -> Unit) {
             if (!isLast) {
                 Text(
                     "›",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -700,8 +850,10 @@ private fun PasteBar(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            // Keep the bar above the Android navigation bar.
+            .navigationBarsPadding()
             .padding(12.dp),
-        colors = androidx.compose.material3.CardDefaults.cardColors(
+        colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer
         ),
     ) {
@@ -712,14 +864,14 @@ private fun PasteBar(
             Icon(Icons.Filled.ContentPaste, contentDescription = null)
             Spacer(Modifier.size(10.dp))
             Text(
-                "${clipboard.files.size} item ${if (clipboard.isMove) "move" else "copy"} " +
-                    "ke liye ready hai",
+                "${clipboard.files.size} item(s) ready to " +
+                    if (clipboard.isMove) "move" else "copy",
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
             )
             TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
             TextButton(onClick = onPaste, enabled = !busy) {
-                Text(if (busy) "Ho raha hai…" else "Yahan Paste karo")
+                Text(if (busy) "Working…" else "Paste here")
             }
         }
     }
@@ -734,7 +886,7 @@ private enum class RowAction { OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
-    file: File,
+    entry: FileEntry,
     selectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
@@ -753,20 +905,25 @@ private fun FileRow(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileThumb(file)
+        FileThumb(entry)
         Spacer(Modifier.size(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                file.name,
+                entry.name,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge,
             )
-            val subtitle = remember(file.absolutePath, file.lastModified()) {
-                if (file.isDirectory) {
-                    "${Scanner.childCount(file)} item • ${Format.date(file.lastModified())}"
+            // Cached fields only — a row never stats the filesystem and
+            // never counts a folder's children (that was the slow scan).
+            // Item count lives in the Details dialog, computed on demand.
+            val subtitle = remember(
+                entry.path, entry.isDirectory, entry.size, entry.lastModified
+            ) {
+                if (entry.isDirectory) {
+                    "Folder • ${Format.date(entry.lastModified)}"
                 } else {
-                    "${Format.size(file.length())} • ${Format.date(file.lastModified())}"
+                    "${Format.size(entry.size)} • ${Format.date(entry.lastModified)}"
                 }
             }
             Text(
@@ -795,7 +952,7 @@ private fun FileRow(
                         RowAction.DELETE to "Delete",
                     )
                     items.forEach { (action, label) ->
-                        if (action == RowAction.SHARE && file.isDirectory) return@forEach
+                        if (action == RowAction.SHARE && entry.isDirectory) return@forEach
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -819,13 +976,30 @@ private fun FileRow(
     }
 }
 
+/** Entry-based thumbnail: cached metadata, loaded on IO for visible rows. */
+@Composable
+fun FileThumb(entry: FileEntry, sizeDp: Int = 46) {
+    val bitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        entry.path,
+        entry.lastModified,
+    ) {
+        value = if (entry.kind == FileKind.IMAGE || entry.kind == FileKind.VIDEO ||
+            entry.kind == FileKind.AUDIO
+        ) {
+            withContext(Dispatchers.IO) { Thumbnails.load(entry) }
+        } else null
+    }
+    ThumbBox(kind = entry.kind, bitmap = bitmap, sizeDp = sizeDp)
+}
+
+/** File-based thumbnail (Cleaner screen). Kind from the name — no stat. */
 @Composable
 fun FileThumb(file: File, sizeDp: Int = 46) {
-    val kind = FileTypes.kind(file)
+    val kind = FileTypes.kindFromName(file.name)
     val bitmap by produceState<android.graphics.Bitmap?>(
         initialValue = null,
         file.absolutePath,
-        file.lastModified(),
     ) {
         value = if (kind == FileKind.IMAGE || kind == FileKind.VIDEO ||
             kind == FileKind.AUDIO
@@ -833,6 +1007,11 @@ fun FileThumb(file: File, sizeDp: Int = 46) {
             withContext(Dispatchers.IO) { Thumbnails.load(file) }
         } else null
     }
+    ThumbBox(kind = kind, bitmap = bitmap, sizeDp = sizeDp)
+}
+
+@Composable
+private fun ThumbBox(kind: FileKind, bitmap: android.graphics.Bitmap?, sizeDp: Int) {
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
@@ -840,10 +1019,9 @@ fun FileThumb(file: File, sizeDp: Int = 46) {
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = bitmap
-        if (bmp != null) {
+        if (bitmap != null) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -886,13 +1064,13 @@ private fun NameDialog(
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 singleLine = true,
-                label = { Text("Naam") },
+                label = { Text("Name") },
             )
         },
         confirmButton = {
@@ -908,30 +1086,37 @@ private fun NameDialog(
 }
 
 @Composable
-private fun DetailsDialog(file: File, onDismiss: () -> Unit) {
-    val dimensions by produceState<String?>(initialValue = null, file.absolutePath) {
-        value = if (FileTypes.kind(file) == FileKind.IMAGE) {
-            withContext(Dispatchers.IO) { Thumbnails.imageDimensions(file) }
+private fun DetailsDialog(entry: FileEntry, onDismiss: () -> Unit) {
+    // On-demand, on IO only: folder item count and image dimensions are
+    // never computed while rendering list rows.
+    val itemCount by produceState<Int?>(initialValue = null, entry.path) {
+        value = if (entry.isDirectory) {
+            withContext(Dispatchers.IO) { Scanner.childCount(entry.file) }
+        } else null
+    }
+    val dimensions by produceState<String?>(initialValue = null, entry.path) {
+        value = if (entry.kind == FileKind.IMAGE) {
+            withContext(Dispatchers.IO) { Thumbnails.imageDimensions(entry.file) }
         } else null
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Details") },
+        title = { Text("Details", style = MaterialTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DetailLine("Naam", file.name)
-                DetailLine("Path", file.absolutePath)
-                if (file.isDirectory) {
-                    DetailLine("Items", "${Scanner.childCount(file)}")
+                DetailLine("Name", entry.name)
+                DetailLine("Path", entry.path)
+                if (entry.isDirectory) {
+                    DetailLine("Items", itemCount?.toString() ?: "Counting…")
                 } else {
-                    DetailLine("Size", Format.size(file.length()))
+                    DetailLine("Size", Format.size(entry.size))
                 }
                 dimensions?.let { DetailLine("Dimensions", it) }
-                DetailLine("Modified", Format.date(file.lastModified()))
+                DetailLine("Modified", Format.date(entry.lastModified))
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Band karo") }
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }

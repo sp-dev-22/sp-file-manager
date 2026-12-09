@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,23 +17,34 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +61,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -77,8 +90,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // ---------------------------------------------------------------------------
-// Video player (framework VideoView/MediaPlayer — no Media3, APK halka rahe)
-// MKV jaise format phone ke codec par nirbhar hain; na chale to error dikhega.
+// Video player (framework VideoView/MediaPlayer — no Media3, keeps APK small)
+// Formats such as some MKV files depend on the phone's codecs; if a file
+// cannot be played, an error message is shown.
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -99,6 +113,11 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var brightness by remember { mutableFloatStateOf(0.5f) }
     var gestureHint by remember { mutableStateOf<String?>(null) }
+    var locked by remember { mutableStateOf(false) }
+    var showUnlock by remember { mutableStateOf(false) }
+    // (deltaMs, nonce) — the nonce restarts the hide timer on repeated skips.
+    var skipIndicator by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var skipNonce by remember { mutableIntStateOf(0) }
 
     fun applyFullscreen(on: Boolean) {
         fullscreen = on
@@ -118,14 +137,44 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
         }
     }
 
+    fun skipBy(deltaMs: Int) {
+        if (locked) return
+        val vv = videoView ?: return
+        val current = try {
+            vv.currentPosition
+        } catch (e: Exception) {
+            positionMs
+        }
+        val target = if (durationMs > 0) {
+            (current + deltaMs).coerceIn(0, durationMs)
+        } else {
+            (current + deltaMs).coerceAtLeast(0)
+        }
+        try {
+            vv.seekTo(target)
+        } catch (e: Exception) {
+            // Player is going away; ignore.
+        }
+        positionMs = target
+        skipNonce++
+        skipIndicator = deltaMs to skipNonce
+    }
+
+    // While locked, Back must not leave the player; it only reveals the
+    // unlock affordance and explains how to unlock.
+    BackHandler(enabled = locked) {
+        showUnlock = true
+        gestureHint = "Locked — tap Unlock to unlock"
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             try {
                 videoView?.stopPlayback()
             } catch (e: Exception) {
-                // ignore
+                // Ignore.
             }
-            // Screen wapas normal karo.
+            // Restore the normal screen setup.
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.let { act ->
                 WindowCompat.getInsetsController(act.window, act.window.decorView)
@@ -146,7 +195,7 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
             try {
                 mp.playbackParams = mp.playbackParams.setSpeed(speed)
             } catch (e: Exception) {
-                // Speed har codec par nahi chalta; ignore.
+                // Speed does not work on every codec; ignore.
             }
             vv.start()
             isPlaying = true
@@ -157,8 +206,8 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
             controlsVisible = true
         }
         vv.setOnErrorListener { _, _, _ ->
-            error = "Ye video nahi chal payi — format (jaise kuch MKV) " +
-                "phone support nahi karta hoga."
+            error = "This video could not be played. The format " +
+                "(such as some MKV files) may not be supported on this phone."
             isPlaying = false
             true
         }
@@ -176,7 +225,7 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
                     if (durationMs <= 0) durationMs = vv.duration.coerceAtLeast(0)
                     isPlaying = vv.isPlaying
                 } catch (e: Exception) {
-                    // Player band ho raha hai; ignore.
+                    // Player is closing; ignore.
                 }
             }
         }
@@ -184,8 +233,22 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
 
     LaunchedEffect(gestureHint) {
         if (gestureHint != null) {
-            delay(900)
+            delay(1400)
             gestureHint = null
+        }
+    }
+
+    LaunchedEffect(skipIndicator) {
+        if (skipIndicator != null) {
+            delay(700)
+            skipIndicator = null
+        }
+    }
+
+    LaunchedEffect(showUnlock, locked) {
+        if (locked && showUnlock) {
+            delay(3000)
+            showUnlock = false
         }
     }
 
@@ -201,19 +264,37 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Gesture layer: tap = controls, left swipe = brightness,
-        // right swipe = volume.
+        // Gesture layer: tap = show/hide controls, double-tap left/right
+        // half = -10s/+10s, left vertical swipe = brightness, right
+        // vertical swipe = volume. Tap and drag are separate pointerInput
+        // blocks so neither detector starves the other. While locked every
+        // gesture is a no-op (detectors restart on the lock toggle so they
+        // always see the current value).
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { controlsVisible = !controlsVisible })
+                .pointerInput(locked) {
+                    detectTapGestures(
+                        onTap = {
+                            if (!locked) controlsVisible = !controlsVisible
+                        },
+                        onDoubleTap = { offset ->
+                            if (!locked) {
+                                if (offset.x < size.width / 2) {
+                                    skipBy(-10_000)
+                                } else {
+                                    skipBy(10_000)
+                                }
+                            }
+                        },
+                    )
                 }
-                .pointerInput(Unit) {
+                .pointerInput(locked) {
                     val audioManager =
                         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     detectVerticalDragGestures { change, dragAmount ->
                         change.consume()
+                        if (locked) return@detectVerticalDragGestures
                         val leftSide = change.position.x < size.width / 2
                         if (leftSide) {
                             brightness = (brightness - dragAmount / 700f)
@@ -256,12 +337,19 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
         }
 
         gestureHint?.let { hint ->
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
                 Text(
                     hint,
                     color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier
-                        .padding(top = 64.dp)
+                        .padding(top = 56.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.Black.copy(alpha = 0.55f))
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -269,7 +357,41 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
             }
         }
 
-        if (!isPlaying && error == null) {
+        skipIndicator?.let { (deltaMs, _) ->
+            val forward = deltaMs > 0
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 48.dp),
+                contentAlignment = if (forward) {
+                    Alignment.CenterEnd
+                } else {
+                    Alignment.CenterStart
+                },
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Icon(
+                        if (forward) Icons.Filled.Forward10 else Icons.Filled.Replay10,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Text(
+                        if (forward) "+10s" else "-10s",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+
+        if (!isPlaying && error == null && !locked) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 IconButton(
                     onClick = {
@@ -291,13 +413,77 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
             }
         }
 
-        if (controlsVisible) {
-            // Top bar
+        if (locked) {
+            // Only affordance while locked: a small semi-transparent lock in
+            // the corner, kept clear of the status/navigation bars and the
+            // display cutout in both orientations. Tapping it reveals an
+            // Unlock button briefly, so a stray tap cannot unlock.
+            Column(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                IconButton(
+                    onClick = { showUnlock = !showUnlock },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                ) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = "Locked. Tap to show the unlock button",
+                        tint = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+                if (showUnlock) {
+                    Spacer(Modifier.size(8.dp))
+                    TextButton(
+                        onClick = {
+                            locked = false
+                            showUnlock = false
+                            controlsVisible = true
+                            gestureHint = "Unlocked"
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                    ) {
+                        Icon(
+                            Icons.Filled.LockOpen,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            "Unlock",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+        } else if (controlsVisible) {
+            // Top bar. The translucent background runs edge to edge, but the
+            // content is padded clear of the status bar, navigation bar
+            // (side-mounted in landscape) and display cutout, so every
+            // control stays fully tappable with gesture or 3-button
+            // navigation, in portrait and landscape. In fullscreen the bars
+            // are hidden and these insets shrink to zero; the extra fixed
+            // padding still keeps controls off the screen edges.
             Row(
                 Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopStart)
                     .background(Color.Black.copy(alpha = 0.45f))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
                     .padding(horizontal = 4.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -311,19 +497,22 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
                 Text(
                     file.name,
                     color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             }
 
-            // Bottom controls
+            // Bottom controls, padded above the navigation bar (see above).
             Column(
                 Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomStart)
                     .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -372,11 +561,22 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
                                 mp.playbackParams = mp.playbackParams.setSpeed(next)
                                 if (!wasPlaying) mp.pause()
                             } catch (e: Exception) {
-                                // ignore
+                                // Ignore.
                             }
                         }
                     }) {
-                        Text("${speed}x", color = Color.White)
+                        Text(
+                            "${speed}x",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    IconButton(onClick = { skipBy(-10_000) }) {
+                        Icon(
+                            Icons.Filled.Replay10,
+                            contentDescription = "Back 10 seconds",
+                            tint = Color.White,
+                        )
                     }
                     IconButton(onClick = {
                         val vv = videoView ?: return@IconButton
@@ -395,11 +595,34 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
                             modifier = Modifier.size(36.dp),
                         )
                     }
+                    IconButton(onClick = { skipBy(10_000) }) {
+                        Icon(
+                            Icons.Filled.Forward10,
+                            contentDescription = "Forward 10 seconds",
+                            tint = Color.White,
+                        )
+                    }
+                    IconButton(onClick = {
+                        locked = true
+                        showUnlock = false
+                        controlsVisible = false
+                        gestureHint = "Locked"
+                    }) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "Lock controls",
+                            tint = Color.White,
+                        )
+                    }
                     IconButton(onClick = { applyFullscreen(!fullscreen) }) {
                         Icon(
                             if (fullscreen) Icons.Filled.FullscreenExit
                             else Icons.Filled.Fullscreen,
-                            contentDescription = "Fullscreen",
+                            contentDescription = if (fullscreen) {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen"
+                            },
                             tint = Color.White,
                         )
                     }
@@ -413,6 +636,13 @@ fun VideoPlayerScreen(file: File, onBack: () -> Unit) {
 // Audio player (background playback via AudioService)
 // ---------------------------------------------------------------------------
 
+private fun formatCountdown(remainingMs: Long): String {
+    val totalSeconds = ((remainingMs + 999) / 1000).coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return "$minutes:${seconds.toString().padStart(2, '0')}"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudioPlayerScreen(
@@ -425,6 +655,8 @@ fun AudioPlayerScreen(
     var positionMs by remember { mutableIntStateOf(0) }
     var scrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(files, initialIndex) {
         val target = files.getOrNull(initialIndex) ?: return@LaunchedEffect
@@ -440,6 +672,21 @@ fun AudioPlayerScreen(
         }
     }
 
+    // Tick once a second while a sleep timer is running so the countdown
+    // stays current. The timer itself lives in AudioService and keeps
+    // running in the background even if this screen is closed.
+    LaunchedEffect(state.sleepTimerEndAtMillis) {
+        while (state.sleepTimerEndAtMillis != null) {
+            nowMillis = System.currentTimeMillis()
+            if (nowMillis >= (state.sleepTimerEndAtMillis ?: 0L)) break
+            delay(1000)
+        }
+        nowMillis = System.currentTimeMillis()
+    }
+
+    val sleepRemainingMs = state.sleepTimerEndAtMillis?.let { it - nowMillis }
+        ?.takeIf { it > 0 }
+
     val currentFile = state.currentPath?.let { File(it) }
     val art by produceState<android.graphics.Bitmap?>(
         initialValue = null,
@@ -450,15 +697,75 @@ fun AudioPlayerScreen(
         }
     }
 
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = {
+                Text("Sleep timer", style = MaterialTheme.typography.titleLarge)
+            },
+            text = {
+                Column {
+                    if (sleepRemainingMs != null) {
+                        Text(
+                            "Stops in ${formatCountdown(sleepRemainingMs)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                    }
+                    val options = listOf(0, 5, 10, 15, 30, 45, 60)
+                    options.forEach { minutes ->
+                        TextButton(
+                            onClick = {
+                                AudioService.setSleepTimer(context, minutes)
+                                showSleepDialog = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (minutes == 0) "Off" else "$minutes minutes",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSleepDialog = false }) {
+                    Text("Close", style = MaterialTheme.typography.labelLarge)
+                }
+            },
+        )
+    }
+
     Scaffold(
+        // Keep all content (especially the playback controls) clear of the
+        // status bar, navigation bar and display cutout.
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text("Audio Player") },
+                title = {
+                    Text("Audio Player", style = MaterialTheme.typography.titleLarge)
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showSleepDialog = true }) {
+                        Icon(
+                            Icons.Filled.Bedtime,
+                            contentDescription = "Sleep timer",
+                            tint = if (sleepRemainingMs != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                         )
                     }
                 },
@@ -469,7 +776,7 @@ fun AudioPlayerScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(20.dp),
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
@@ -498,7 +805,7 @@ fun AudioPlayerScreen(
             }
             Spacer(Modifier.size(18.dp))
             Text(
-                state.currentName.ifEmpty { "Koi gaana nahi" },
+                state.currentName.ifEmpty { "No track selected" },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
@@ -506,7 +813,11 @@ fun AudioPlayerScreen(
             )
             state.error?.let {
                 Spacer(Modifier.size(6.dp))
-                Text(it, color = MaterialTheme.colorScheme.error)
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
             Spacer(Modifier.size(16.dp))
 
@@ -540,42 +851,74 @@ fun AudioPlayerScreen(
                 )
             }
 
+            // Bottom playback controls: navigationBarsPadding keeps them
+            // fully tappable above the navigation bar (gesture or 3-button)
+            // in addition to the Scaffold safe-drawing insets.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.navigationBarsPadding(),
             ) {
                 IconButton(
                     onClick = { AudioService.send(context, AudioService.ACTION_PREV) },
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         Icons.Filled.SkipPrevious,
                         contentDescription = "Previous",
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        AudioService.skip(context, -10_000)
+                        positionMs = (positionMs - 10_000).coerceAtLeast(0)
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Replay10,
+                        contentDescription = "Back 10 seconds",
                     )
                 }
                 IconButton(
                     onClick = { AudioService.send(context, AudioService.ACTION_TOGGLE) },
                     modifier = Modifier
-                        .size(72.dp)
-                        .clip(RoundedCornerShape(36.dp))
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(32.dp))
                         .background(MaterialTheme.colorScheme.primary),
                 ) {
                     Icon(
                         if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = if (state.isPlaying) "Pause" else "Play",
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        AudioService.skip(context, 10_000)
+                        positionMs = if (state.durationMs > 0) {
+                            (positionMs + 10_000).coerceAtMost(state.durationMs)
+                        } else {
+                            positionMs + 10_000
+                        }
+                    },
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Forward10,
+                        contentDescription = "Forward 10 seconds",
                     )
                 }
                 IconButton(
                     onClick = { AudioService.send(context, AudioService.ACTION_NEXT) },
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         Icons.Filled.SkipNext,
                         contentDescription = "Next",
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
                 IconButton(
@@ -583,12 +926,31 @@ fun AudioPlayerScreen(
                         AudioService.send(context, AudioService.ACTION_STOP)
                         onBack()
                     },
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(Icons.Filled.Stop, contentDescription = "Stop")
                 }
             }
+
+            TextButton(onClick = { showSleepDialog = true }) {
+                Icon(
+                    Icons.Filled.Bedtime,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    if (sleepRemainingMs != null) {
+                        "Sleep timer: ${formatCountdown(sleepRemainingMs)}"
+                    } else {
+                        "Sleep timer"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+
             Text(
-                "Background me bhi chalega — notification se control karo",
+                "Keeps playing in the background — control it from the notification",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -602,7 +964,11 @@ fun AudioPlayerScreen(
                         .fillMaxWidth()
                         .padding(bottom = 6.dp),
                 )
-                LazyColumn(Modifier.fillMaxWidth()) {
+                LazyColumn(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
                     itemsIndexed(files, key = { _, f -> f.absolutePath }) { index, f ->
                         val isCurrent = f.absolutePath == state.currentPath
                         Row(
@@ -632,6 +998,7 @@ fun AudioPlayerScreen(
                             Spacer(Modifier.size(10.dp))
                             Text(
                                 f.name,
+                                style = MaterialTheme.typography.bodyLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = if (isCurrent) {

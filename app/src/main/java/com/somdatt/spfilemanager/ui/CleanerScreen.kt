@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,10 +29,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -48,9 +53,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.somdatt.spfilemanager.data.Cleaner
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.OpProgress
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -81,6 +88,7 @@ fun CleanerScreen(
     var scanning by remember { mutableStateOf(false) }
     var scannedCount by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var deleteProgress by remember { mutableStateOf<OpProgress?>(null) }
 
     var emptyFolders by remember { mutableStateOf<List<Cleaner.EmptyFolder>?>(null) }
     var emptySelected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -117,8 +125,8 @@ fun CleanerScreen(
                 Cleaner.scanDuplicates(roots) { scannedCount = it }
             }
             duplicateGroups = result
-            // Pehle se select: har group ki pehli copy chhodkar baaki.
-            // Delete phir bhi confirm ke baad hi hoga.
+            // Pre-selected: every copy except the first in each group.
+            // Deletion still happens only after confirmation.
             duplicateSelected = result.flatMap { group ->
                 group.files.drop(1).map { it.absolutePath }
             }.toSet()
@@ -157,21 +165,120 @@ fun CleanerScreen(
         if (!alreadyScanned) scanCurrent()
     }
 
-    fun runDelete(block: () -> String, after: () -> Unit) {
+    fun runDelete(
+        block: ((OpProgress) -> Unit) -> String,
+        after: () -> Unit,
+    ) {
         if (busy) return
         busy = true
+        deleteProgress = OpProgress("Deleting", 0, 0, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) { block() }
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    block { progress ->
+                        // Progress arrives on the IO thread; snapshot state
+                        // is safe to update from here. Skip duplicates.
+                        val previous = deleteProgress
+                        if (previous == null ||
+                            previous.current != progress.current ||
+                            previous.percent != progress.percent ||
+                            previous.currentName != progress.currentName
+                        ) {
+                            deleteProgress = progress
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Never leave the non-dismissable dialog stuck.
+                    "Delete failed. Please try again."
+                }
+            }
+            deleteProgress = null
             busy = false
             snackbar.showSnackbar(message)
             after()
         }
     }
 
+    fun requestDeleteEmpty() {
+        val list = emptyFolders ?: return
+        val targets = list
+            .filter { it.dir.absolutePath in emptySelected }
+            .map { it.dir }
+        if (targets.isEmpty()) return
+        confirmText = "Delete ${targets.size} empty folders? " +
+            "They contain no files."
+        confirmDelete = {
+            runDelete(
+                block = { onProgress ->
+                    FileOps.delete(targets, onProgress).message
+                },
+                after = { scanEmpty() },
+            )
+        }
+    }
+
+    fun requestDeleteDuplicates() {
+        val groups = duplicateGroups ?: return
+        val selected = duplicateSelected
+        if (selected.isEmpty()) return
+        val selectedSize = groups.sumOf { group ->
+            group.files.count { it.absolutePath in selected } * group.sizeBytes
+        }
+        confirmText = "Delete ${selected.size} duplicate copies? " +
+            "${Format.size(selectedSize)} will be freed. " +
+            "At least 1 copy in every group will always be kept."
+        confirmDelete = {
+            runDelete(
+                block = { onProgress ->
+                    Cleaner.deleteDuplicates(groups, selected, onProgress).message
+                },
+                after = { scanDuplicates() },
+            )
+        }
+    }
+
+    fun requestDeleteLarge() {
+        val list = largeFiles ?: return
+        val targets = list.filter { it.absolutePath in largeSelected }
+        if (targets.isEmpty()) return
+        val selectedSize = targets.sumOf { it.length() }
+        confirmText = "Delete ${targets.size} large files? " +
+            "${Format.size(selectedSize)} will be freed. " +
+            "This cannot be undone."
+        confirmDelete = {
+            runDelete(
+                block = { onProgress ->
+                    FileOps.delete(targets, onProgress).message
+                },
+                after = { scanLarge() },
+            )
+        }
+    }
+
+    fun requestDeleteCurrent() {
+        when (tab) {
+            CleanerTab.EMPTY -> requestDeleteEmpty()
+            CleanerTab.DUPLICATES -> requestDeleteDuplicates()
+            CleanerTab.LARGE -> requestDeleteLarge()
+        }
+    }
+
+    val selectedCount = when (tab) {
+        CleanerTab.EMPTY -> emptySelected.size
+        CleanerTab.DUPLICATES -> duplicateSelected.size
+        CleanerTab.LARGE -> largeSelected.size
+    }
+
     Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text("Cleaner — Safai") },
+                title = {
+                    Text(
+                        "Cleaner",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -181,11 +288,49 @@ fun CleanerScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { scanCurrent() }, enabled = !scanning) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Dobara scan karo")
+                    IconButton(
+                        onClick = { scanCurrent() },
+                        enabled = !scanning && !busy,
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Scan again")
                     }
                 },
             )
+        },
+        bottomBar = {
+            if (!scanning) {
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            if (selectedCount == 0) {
+                                "Nothing selected"
+                            } else {
+                                "$selectedCount selected"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { requestDeleteCurrent() },
+                            enabled = selectedCount > 0 && !busy,
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null)
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                "Delete selected",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
@@ -199,7 +344,13 @@ fun CleanerScreen(
                     Tab(
                         selected = tab == entry,
                         onClick = { tab = entry },
-                        text = { Text(entry.title, maxLines = 1) },
+                        text = {
+                            Text(
+                                entry.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                            )
+                        },
                     )
                 }
             }
@@ -209,16 +360,19 @@ fun CleanerScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()
                         Spacer(Modifier.size(14.dp))
-                        Text("Scan ho raha hai…")
+                        Text(
+                            "Scanning…",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
                         if (scannedCount > 0) {
                             Text(
-                                "$scannedCount item check hue",
+                                "$scannedCount items checked",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Text(
-                            "System/Android folder ko haath nahi lagega",
+                            "System and Android folders are never touched",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -232,32 +386,23 @@ fun CleanerScreen(
                     val list = emptyFolders ?: emptyList()
                     CleanerHeader(
                         summary = if (list.isEmpty()) {
-                            "Koi empty folder nahi mila ✓"
+                            "No empty folders found ✓"
                         } else {
-                            "${list.size} empty folder mile — ${emptySelected.size} selected"
+                            "${list.size} empty folders found — " +
+                                "${emptySelected.size} selected"
                         },
-                        selectAllLabel = if (emptySelected.size == list.size && list.isNotEmpty()) {
-                            "Sab hatao"
-                        } else "Sab select karo",
+                        selectAllLabel = if (
+                            emptySelected.size == list.size && list.isNotEmpty()
+                        ) {
+                            "Clear selection"
+                        } else {
+                            "Select all"
+                        },
                         onSelectAll = {
                             emptySelected = if (emptySelected.size == list.size) {
                                 emptySet()
                             } else {
                                 list.map { it.dir.absolutePath }.toSet()
-                            }
-                        },
-                        deleteEnabled = emptySelected.isNotEmpty() && !busy,
-                        onDelete = {
-                            val targets = list
-                                .filter { it.dir.absolutePath in emptySelected }
-                                .map { it.dir }
-                            confirmText = "${targets.size} empty folder delete karein? " +
-                                "Inme koi file nahi hai."
-                            confirmDelete = {
-                                runDelete(
-                                    block = { FileOps.delete(targets).message },
-                                    after = { scanEmpty() },
-                                )
                             }
                         },
                     )
@@ -286,14 +431,18 @@ fun CleanerScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         item.dir.name,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         item.dir.absolutePath +
                                             if (item.subFolderCount > 0) {
-                                                "  (+${item.subFolderCount} khaali sub-folder)"
-                                            } else "",
+                                                "  (+${item.subFolderCount} " +
+                                                    "empty sub-folders)"
+                                            } else {
+                                                ""
+                                            },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -324,11 +473,11 @@ fun CleanerScreen(
                     }
                     CleanerHeader(
                         summary = if (groups.isEmpty()) {
-                            "Koi duplicate file nahi mili ✓"
+                            "No duplicate files found ✓"
                         } else {
-                            "${groups.size} duplicate group • " +
-                                "${duplicateSelected.size} copy selected • " +
-                                "${Format.size(selectedSize)} jagah khaali hogi"
+                            "${groups.size} duplicate groups • " +
+                                "${duplicateSelected.size} copies selected • " +
+                                "${Format.size(selectedSize)} will be freed"
                         },
                         selectAllLabel = "Reset selection",
                         onSelectAll = {
@@ -336,25 +485,11 @@ fun CleanerScreen(
                                 group.files.drop(1).map { it.absolutePath }
                             }.toSet()
                         },
-                        deleteEnabled = duplicateSelected.isNotEmpty() && !busy,
-                        onDelete = {
-                            val selected = duplicateSelected
-                            confirmText = "${selected.size} duplicate copy delete karein? " +
-                                "${Format.size(selectedSize)} jagah khaali hogi. " +
-                                "Har group ki kam se kam 1 copy hamesha rakhi jayegi."
-                            confirmDelete = {
-                                runDelete(
-                                    block = {
-                                        Cleaner.deleteDuplicates(groups, selected).message
-                                    },
-                                    after = { scanDuplicates() },
-                                )
-                            }
-                        },
                     )
                     Text(
-                        "Har group me 1 copy \"rakhi jayegi\" wali hai — " +
-                            "use select nahi kar sakte, taaki file kabhi poori na ude.",
+                        "One copy in every group is marked \"will be kept\" and " +
+                            "cannot be selected, so a file can never be " +
+                            "deleted completely.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -364,7 +499,8 @@ fun CleanerScreen(
                             item(key = "header-${group.hash}") {
                                 Text(
                                     "${group.files.first().name}  •  " +
-                                        "${Format.size(group.sizeBytes)} × ${group.files.size} copy  •  " +
+                                        "${Format.size(group.sizeBytes)} × " +
+                                        "${group.files.size} copies  •  " +
                                         "${Format.size(group.wastedBytes)} extra",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
@@ -386,8 +522,8 @@ fun CleanerScreen(
                                                 if (path in duplicateSelected) {
                                                     duplicateSelected - path
                                                 } else {
-                                                    // UI guard: group ki saari copy
-                                                    // kabhi select nahi hongi.
+                                                    // UI guard: never select every
+                                                    // copy in a group.
                                                     val selectedInGroup = group.files.count {
                                                         it.absolutePath in duplicateSelected
                                                     }
@@ -406,6 +542,7 @@ fun CleanerScreen(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             file.name,
+                                            style = MaterialTheme.typography.bodyLarge,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -418,7 +555,7 @@ fun CleanerScreen(
                                         )
                                         if (isKeptCopy) {
                                             Text(
-                                                "Ye copy rakhi jayegi ✓",
+                                                "This copy will be kept ✓",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.Bold,
@@ -450,35 +587,24 @@ fun CleanerScreen(
                         .sumOf { it.length() }
                     CleanerHeader(
                         summary = if (list.isEmpty()) {
-                            "10 MB se badi koi file nahi mili ✓"
+                            "No files larger than 10 MB found ✓"
                         } else {
-                            "${list.size} badi file (10 MB+) • " +
+                            "${list.size} large files (10 MB+) • " +
                                 "${largeSelected.size} selected • " +
                                 Format.size(selectedSize)
                         },
-                        selectAllLabel = if (largeSelected.size == list.size && list.isNotEmpty()) {
-                            "Sab hatao"
-                        } else "Sab select karo",
+                        selectAllLabel = if (
+                            largeSelected.size == list.size && list.isNotEmpty()
+                        ) {
+                            "Clear selection"
+                        } else {
+                            "Select all"
+                        },
                         onSelectAll = {
                             largeSelected = if (largeSelected.size == list.size) {
                                 emptySet()
                             } else {
                                 list.map { it.absolutePath }.toSet()
-                            }
-                        },
-                        deleteEnabled = largeSelected.isNotEmpty() && !busy,
-                        onDelete = {
-                            val targets = list.filter {
-                                it.absolutePath in largeSelected
-                            }
-                            confirmText = "${targets.size} badi file delete karein? " +
-                                "${Format.size(selectedSize)} jagah khaali hogi. " +
-                                "Ye wapas nahi aayengi."
-                            confirmDelete = {
-                                runDelete(
-                                    block = { FileOps.delete(targets).message },
-                                    after = { scanLarge() },
-                                )
                             }
                         },
                     )
@@ -497,6 +623,7 @@ fun CleanerScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         file.name,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -531,8 +658,18 @@ fun CleanerScreen(
     confirmDelete?.let { action ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
-            title = { Text("Pakka delete karein?") },
-            text = { Text(confirmText) },
+            title = {
+                Text(
+                    "Delete permanently?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    confirmText,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
             confirmButton = {
                 Button(onClick = {
                     confirmDelete = null
@@ -540,12 +677,65 @@ fun CleanerScreen(
                 }) {
                     Icon(Icons.Filled.Delete, contentDescription = null)
                     Spacer(Modifier.size(6.dp))
-                    Text("Delete karo")
+                    Text("Delete", style = MaterialTheme.typography.labelLarge)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = null }) { Text("Cancel") }
+                TextButton(onClick = { confirmDelete = null }) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge)
+                }
             },
+        )
+    }
+
+    if (busy) {
+        val progress = deleteProgress
+        AlertDialog(
+            // Non-dismissable while deletion is running.
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ),
+            title = {
+                Text(
+                    "Deleting…",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (progress != null && progress.total > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (progress.percent.coerceIn(0, 100)) / 100f
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "${progress.verb}… ${progress.current}/${progress.total} " +
+                                "| ${progress.percent}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(
+                            "Deleting…",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    if (!progress?.currentName.isNullOrEmpty()) {
+                        Text(
+                            progress?.currentName ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
         )
     }
 }
@@ -555,8 +745,6 @@ private fun CleanerHeader(
     summary: String,
     selectAllLabel: String,
     onSelectAll: () -> Unit,
-    deleteEnabled: Boolean,
-    onDelete: () -> Unit,
 ) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -573,17 +761,12 @@ private fun CleanerHeader(
                 modifier = Modifier.weight(1f),
             )
         }
-        Spacer(Modifier.size(8.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onSelectAll) { Text(selectAllLabel) }
-            Spacer(Modifier.weight(1f))
-            Button(onClick = onDelete, enabled = deleteEnabled) {
-                Icon(Icons.Filled.Delete, contentDescription = null)
-                Spacer(Modifier.size(6.dp))
-                Text("Selected delete karo")
+            TextButton(onClick = onSelectAll) {
+                Text(selectAllLabel, style = MaterialTheme.typography.labelLarge)
             }
         }
     }

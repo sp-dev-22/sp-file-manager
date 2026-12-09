@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -46,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.somdatt.spfilemanager.data.CategoryKind
 import com.somdatt.spfilemanager.data.Format
@@ -67,10 +69,19 @@ fun HomeScreen(
     var showAbout by remember { mutableStateOf(false) }
 
     Scaffold(
+        // Consume system-bar insets so content never sits under the
+        // Android navigation bar (edge-to-edge is on in MainActivity).
+        contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                // App title — single identifiable spot (v1.1 hidden-vault trigger yahin lagega).
-                title = { Text("SP File Manager", fontWeight = FontWeight.Bold) },
+                // App title — single identifiable spot (the v1.1
+                // hidden-vault secret trigger will attach here).
+                title = {
+                    Text(
+                        "SP File Manager",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                },
                 actions = {
                     IconButton(onClick = { showAbout = true }) {
                         Icon(Icons.Filled.Info, contentDescription = "About / What's New")
@@ -99,13 +110,12 @@ fun HomeScreen(
             Text(
                 "Categories",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
             )
             val tiles = listOf(
                 Triple(CategoryKind.IMAGES, Icons.Filled.Image, "Photos"),
                 Triple(CategoryKind.VIDEOS, Icons.Filled.VideoLibrary, "Videos"),
-                Triple(CategoryKind.AUDIO, Icons.Filled.MusicNote, "Gaane / Audio"),
-                Triple(CategoryKind.DOCUMENTS, Icons.Filled.Description, "PDF / Text"),
+                Triple(CategoryKind.AUDIO, Icons.Filled.MusicNote, "Audio"),
+                Triple(CategoryKind.DOCUMENTS, Icons.Filled.Description, "Documents"),
                 Triple(CategoryKind.DOWNLOADS, Icons.Filled.Download, "Downloads"),
                 Triple(CategoryKind.APK, Icons.Filled.Android, "APK Files"),
             )
@@ -147,14 +157,13 @@ fun HomeScreen(
                     Spacer(Modifier.size(16.dp))
                     Column {
                         Text(
-                            "Cleaner — Safai",
+                            "Cleaner",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
-                            "Empty folders, duplicate files, badi files — " +
-                                "bina puche kuch delete nahi hoga",
+                            "Empty folders, duplicate files, large files — " +
+                                "nothing is deleted without asking you first",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
@@ -162,27 +171,47 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            // Extra clearance above the navigation bar.
+            Spacer(Modifier.height(16.dp).navigationBarsPadding())
         }
     }
 
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
-            title = { Text("SP File Manager v1.0.0") },
-            text = {
+            title = {
                 Text(
-                    "What's New — pehla version:\n\n" +
-                        "• Files + SD Card browsing, breadcrumb path\n" +
-                        "• Categories: Images, Videos, Audio, Documents, Downloads, APK\n" +
-                        "• Copy / Move / Rename / Delete / Share / Search / Sort\n" +
-                        "• Inbuilt Image, Video, Audio, PDF aur Text viewer\n" +
-                        "• Safe Cleaner: empty folders, duplicates (hash se pakke), large files\n\n" +
-                        "SP Launcher se alag app hai, taaki Launcher halka aur stable rahe."
+                    "SP File Manager v1.0.1",
+                    style = MaterialTheme.typography.titleLarge,
                 )
             },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "What's New in v1.0.1:\n\n" +
+                            "• Much faster, smoother folder opening — only the " +
+                            "folder you open is scanned, sub-folders load when " +
+                            "you open them\n" +
+                            "• Fixed buttons hiding behind the Android " +
+                            "navigation bar\n" +
+                            "• Video & audio: 10-second skip back / forward\n" +
+                            "• Music sleep timer\n" +
+                            "• Video player lock (no accidental touches)\n" +
+                            "• Copy / Move / Delete now show a progress bar " +
+                            "with count and percent\n" +
+                            "• Better PDF and text viewers\n" +
+                            "• App language is now English, with one consistent " +
+                            "text style everywhere\n\n" +
+                            "SP File Manager is a separate app from SP Launcher, " +
+                            "so the launcher stays light and stable.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { showAbout = false }) { Text("Theek hai") }
+                TextButton(onClick = { showAbout = false }) { Text("OK") }
             },
         )
     }
@@ -204,24 +233,23 @@ private fun PermissionCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                "Permission chahiye — All Files Access",
+                "Permission needed — All Files Access",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             Text(
-                "Saare folder aur file dekhne ke liye Android ko " +
-                    "\"All Files Access\" permission deni hogi. " +
-                    "Bina iske kuch folder khaali dikhenge. " +
-                    "Ye permission sirf isi app ko milegi.",
+                "To show all your folders and files, Android needs the " +
+                    "\"All Files Access\" permission. Without it, some " +
+                    "folders will look empty. This permission goes only " +
+                    "to this app.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             Button(onClick = onRequestAllFiles) {
-                Text("All Files Access do")
+                Text("Grant All Files Access")
             }
             OutlinedButton(onClick = onRequestMedia) {
-                Text("Sirf Photos/Videos/Audio permission")
+                Text("Only Photos / Videos / Audio permission")
             }
         }
     }
@@ -255,7 +283,6 @@ private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
                     Text(
                         volume.label,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         if (volume.totalBytes > 0) {
@@ -281,7 +308,7 @@ private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "${Format.size(used)} use ho raha hai",
+                    "${Format.size(used)} used",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
