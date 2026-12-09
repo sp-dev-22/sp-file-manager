@@ -10,7 +10,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.somdatt.spfilemanager.MainActivity
@@ -25,6 +27,9 @@ data class AudioState(
     val isPlaying: Boolean = false,
     val durationMs: Int = 0,
     val error: String? = null,
+    /** Wall-clock time (System.currentTimeMillis) when the sleep timer
+     *  expires, or null when no sleep timer is set. */
+    val sleepTimerEndAtMillis: Long? = null,
 ) {
     val currentPath: String? get() = playlist.getOrNull(index)
     val currentName: String get() = currentPath?.let { File(it).name } ?: ""
@@ -34,10 +39,14 @@ data class AudioState(
  * Foreground service owning the audio MediaPlayer so playback continues in
  * the background with notification controls (play/pause, next, stop).
  * Same-process UI talks to it through intents + the [state] StateFlow.
+ * The sleep timer also lives here so it fires while the app is backgrounded.
  */
 class AudioService : Service() {
 
     private var player: MediaPlayer? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val sleepTimerRunnable = Runnable { onSleepTimerExpired() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,30 +62,73 @@ class AudioService : Service() {
                 val paths = intent.getStringArrayListExtra(EXTRA_PATHS) ?: arrayListOf()
                 val index = intent.getIntExtra(EXTRA_INDEX, 0)
                 if (paths.isNotEmpty()) {
-                    _state.value = AudioState(playlist = paths, index = index.coerceIn(paths.indices))
+                    _state.value = AudioState(
+                        playlist = paths,
+                        index = index.coerceIn(paths.indices),
+                        // Changing track must not cancel a running sleep timer.
+                        sleepTimerEndAtMillis = _state.value.sleepTimerEndAtMillis,
+                    )
                     playCurrent()
                 }
             }
             ACTION_TOGGLE -> toggle()
             ACTION_NEXT -> step(+1)
             ACTION_PREV -> step(-1)
-            ACTION_SEEK -> {
-                val ms = intent.getIntExtra(EXTRA_SEEK_MS, 0)
-                try {
-                    player?.seekTo(ms)
-                } catch (e: Exception) {
-                    // ignore bad seek
-                }
-            }
+            ACTION_SEEK -> seekToClamped(intent.getIntExtra(EXTRA_SEEK_MS, 0))
+            ACTION_SKIP -> skipBy(intent.getIntExtra(EXTRA_SKIP_MS, 0))
+            ACTION_SLEEP_TIMER -> setSleepTimer(
+                intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0)
+            )
             ACTION_STOP -> stopPlayback()
         }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(sleepTimerRunnable)
         releasePlayer()
         if (instance == this) instance = null
         super.onDestroy()
+    }
+
+    // -- Sleep timer ---------------------------------------------------------
+
+    /** [minutes] <= 0 cancels the timer. */
+    private fun setSleepTimer(minutes: Int) {
+        handler.removeCallbacks(sleepTimerRunnable)
+        if (minutes <= 0) {
+            _state.value = _state.value.copy(sleepTimerEndAtMillis = null)
+        } else {
+            val delayMs = minutes * 60_000L
+            _state.value = _state.value.copy(
+                sleepTimerEndAtMillis = System.currentTimeMillis() + delayMs
+            )
+            handler.postDelayed(sleepTimerRunnable, delayMs)
+        }
+        // Refresh the notification text if playback is set up. Do not start
+        // foreground just for the timer when nothing is loaded.
+        if (_state.value.currentPath != null) startForegroundWithNotification()
+    }
+
+    private fun cancelSleepTimer() {
+        handler.removeCallbacks(sleepTimerRunnable)
+    }
+
+    private fun onSleepTimerExpired() {
+        try {
+            if (player?.isPlaying == true) player?.pause()
+        } catch (e: Exception) {
+            // Player already released/stopped; still shut down cleanly below.
+        }
+        // Keep the playlist/index/duration so the UI stays sane and Play can
+        // restart the same track; only playback and the foreground
+        // notification stop (onDestroy releases the player after stopSelf).
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            sleepTimerEndAtMillis = null,
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     // -- Playback ------------------------------------------------------------
@@ -100,7 +152,7 @@ class AudioService : Service() {
             mp.setOnErrorListener { _, _, _ ->
                 _state.value = _state.value.copy(
                     isPlaying = false,
-                    error = "Ye audio file nahi chal payi",
+                    error = "This audio file could not be played",
                 )
                 true
             }
@@ -111,7 +163,7 @@ class AudioService : Service() {
         } catch (e: Exception) {
             _state.value = _state.value.copy(
                 isPlaying = false,
-                error = "Ye audio file nahi chal payi",
+                error = "This audio file could not be played",
             )
         }
     }
@@ -152,7 +204,30 @@ class AudioService : Service() {
         playCurrent()
     }
 
+    private fun seekToClamped(ms: Int) {
+        val duration = try {
+            player?.duration?.takeIf { it > 0 } ?: _state.value.durationMs
+        } catch (e: Exception) {
+            _state.value.durationMs
+        }
+        val target = if (duration > 0) {
+            ms.coerceIn(0, duration)
+        } else {
+            ms.coerceAtLeast(0)
+        }
+        try {
+            player?.seekTo(target)
+        } catch (e: Exception) {
+            // Ignore bad seek.
+        }
+    }
+
+    private fun skipBy(deltaMs: Int) {
+        seekToClamped(currentPositionMs() + deltaMs)
+    }
+
     private fun stopPlayback() {
+        cancelSleepTimer()
         releasePlayer()
         _state.value = AudioState()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -163,12 +238,12 @@ class AudioService : Service() {
         try {
             player?.stop()
         } catch (e: Exception) {
-            // already stopped
+            // Already stopped.
         }
         try {
             player?.release()
         } catch (e: Exception) {
-            // ignore
+            // Ignore.
         }
         player = null
     }
@@ -214,11 +289,14 @@ class AudioService : Service() {
         val durationText = if (s.durationMs > 0) {
             " • ${Format.duration(s.durationMs.toLong())}"
         } else ""
+        val sleepText = if (s.sleepTimerEndAtMillis != null) {
+            " • Sleep timer on"
+        } else ""
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(s.currentName.ifEmpty { "SP File Manager" })
             .setContentText(
-                (if (s.isPlaying) "Playing" else "Paused") + durationText
+                (if (s.isPlaying) "Playing" else "Paused") + durationText + sleepText
             )
             .setContentIntent(openIntent)
             .setOngoing(s.isPlaying)
@@ -271,10 +349,14 @@ class AudioService : Service() {
         const val ACTION_NEXT = "com.somdatt.spfilemanager.AUDIO_NEXT"
         const val ACTION_PREV = "com.somdatt.spfilemanager.AUDIO_PREV"
         const val ACTION_SEEK = "com.somdatt.spfilemanager.AUDIO_SEEK"
+        const val ACTION_SKIP = "com.somdatt.spfilemanager.AUDIO_SKIP"
+        const val ACTION_SLEEP_TIMER = "com.somdatt.spfilemanager.AUDIO_SLEEP_TIMER"
         const val ACTION_STOP = "com.somdatt.spfilemanager.AUDIO_STOP"
         private const val EXTRA_PATHS = "paths"
         private const val EXTRA_INDEX = "index"
         private const val EXTRA_SEEK_MS = "seek_ms"
+        private const val EXTRA_SKIP_MS = "skip_ms"
+        private const val EXTRA_SLEEP_MINUTES = "sleep_minutes"
 
         private val _state = MutableStateFlow(AudioState())
         val state: StateFlow<AudioState> = _state
@@ -305,6 +387,7 @@ class AudioService : Service() {
         }
 
         fun seek(context: Context, ms: Int) {
+            if (instance == null) return
             val intent = Intent(context, AudioService::class.java).apply {
                 action = ACTION_SEEK
                 putExtra(EXTRA_SEEK_MS, ms)
@@ -313,6 +396,40 @@ class AudioService : Service() {
                 context.startService(intent)
             } catch (e: Exception) {
                 // Service not running; nothing to seek.
+            }
+        }
+
+        /** Relative seek (e.g. -10_000 / +10_000), clamped in the service. */
+        fun skip(context: Context, deltaMs: Int) {
+            if (instance == null) return
+            val intent = Intent(context, AudioService::class.java).apply {
+                action = ACTION_SKIP
+                putExtra(EXTRA_SKIP_MS, deltaMs)
+            }
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                // Service not running; nothing to skip.
+            }
+        }
+
+        /** [minutes] <= 0 cancels the sleep timer. */
+        fun setSleepTimer(context: Context, minutes: Int) {
+            // Avoid creating an idle service just to cancel/set a timer
+            // when nothing is loaded (e.g. after the timer already fired).
+            if (instance == null) return
+            val intent = Intent(context, AudioService::class.java).apply {
+                action = ACTION_SLEEP_TIMER
+                putExtra(EXTRA_SLEEP_MINUTES, minutes)
+            }
+            try {
+                // Plain start only, like seek(): the service is already
+                // running/foreground while a track is loaded, and a
+                // foreground-service start here would owe a startForeground
+                // call even when nothing is playing.
+                context.startService(intent)
+            } catch (e: Exception) {
+                // Service not running; no playback to put to sleep.
             }
         }
     }
