@@ -16,6 +16,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -29,6 +30,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.somdatt.spfilemanager.data.CategoryKind
@@ -51,6 +55,9 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge-to-edge: screens consume system-bar insets via Scaffold
+        // (safeDrawing) + navigationBarsPadding on bottom bars, so
+        // nothing overlaps the Android navigation bar.
         enableEdgeToEdge()
         setContent {
             SpFileManagerTheme {
@@ -76,8 +83,36 @@ private fun SpFileManagerTheme(content: @Composable () -> Unit) {
             secondary = Color(0xFFD97706),
         )
     }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = SpTypography,
+        content = content,
+    )
 }
+
+/**
+ * The one global type scale for the whole app (user asked for global UI
+ * text). Every screen uses MaterialTheme.typography.* styles instead of
+ * ad-hoc font sizes, so text stays consistent everywhere and still
+ * respects the system font-scale setting.
+ */
+private val SpTypography = Typography(
+    displayLarge = TextStyle(fontSize = 40.sp, lineHeight = 48.sp, fontWeight = FontWeight.Bold),
+    displayMedium = TextStyle(fontSize = 34.sp, lineHeight = 42.sp, fontWeight = FontWeight.Bold),
+    displaySmall = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
+    headlineLarge = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold),
+    headlineMedium = TextStyle(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold),
+    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+)
 
 private sealed interface Dest {
     data object Home : Dest
@@ -122,7 +157,7 @@ private fun SpFileManagerApp() {
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Audio notification ke liye; mana kare to bhi playback chalega. */ }
+    ) { /* For the audio notification; playback works even if denied. */ }
 
     fun push(dest: Dest) {
         stack = stack + dest
@@ -165,7 +200,7 @@ private fun SpFileManagerApp() {
                             )
                         )
                     } catch (e3: Exception) {
-                        // Kuch nahi khula; Home par permission card rahega.
+                        // Nothing opened; the permission card stays on Home.
                     }
                 }
             }
@@ -193,9 +228,12 @@ private fun SpFileManagerApp() {
     }
 
     fun openFile(file: File, siblings: List<File>) {
-        when (FileTypes.kind(file)) {
+        // Kind from the name only — opening a file must not stat siblings.
+        when (FileTypes.kindFromName(file.name)) {
             FileKind.IMAGE -> {
-                val images = siblings.filter { FileTypes.kind(it) == FileKind.IMAGE }
+                val images = siblings.filter {
+                    FileTypes.kindFromName(it.name) == FileKind.IMAGE
+                }
                     .ifEmpty { listOf(file) }
                 push(Dest.ImageView(images, images.indexOf(file).coerceAtLeast(0)))
             }
@@ -208,7 +246,9 @@ private fun SpFileManagerApp() {
                 ) {
                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                val audios = siblings.filter { FileTypes.kind(it) == FileKind.AUDIO }
+                val audios = siblings.filter {
+                    FileTypes.kindFromName(it.name) == FileKind.AUDIO
+                }
                     .ifEmpty { listOf(file) }
                 push(Dest.AudioView(audios, audios.indexOf(file).coerceAtLeast(0)))
             }
@@ -293,17 +333,20 @@ private fun SpFileManagerApp() {
     }
 
     unknownFile?.let { file ->
-        val isApk = FileTypes.kind(file) == FileKind.APK
+        val isApk = FileTypes.kindFromName(file.name) == FileKind.APK
         AlertDialog(
             onDismissRequest = { unknownFile = null },
-            title = { Text(file.name) },
+            title = {
+                Text(file.name, style = MaterialTheme.typography.titleLarge)
+            },
             text = {
                 Text(
                     if (isApk) {
-                        "Ye ek APK file hai. Install karna hai, ya kisi aur app se kholna hai?"
+                        "This is an APK file. Do you want to install it, " +
+                            "or open it with another app?"
                     } else {
-                        "Is type ki file ke liye inbuilt viewer nahi hai. " +
-                            "Kisi aur app se kholo ya share karo."
+                        "There is no inbuilt viewer for this file type. " +
+                            "Open it with another app or share it."
                     }
                 )
             },
@@ -312,7 +355,7 @@ private fun SpFileManagerApp() {
                     TextButton(onClick = {
                         unknownFile = null
                         FileOps.installApk(context, file)
-                    }) { Text("Install karo") }
+                    }) { Text("Install") }
                 } else {
                     TextButton(onClick = {
                         unknownFile = null
