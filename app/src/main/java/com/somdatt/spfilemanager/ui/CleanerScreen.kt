@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,8 +59,12 @@ import com.somdatt.spfilemanager.data.Cleaner
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
+import com.somdatt.spfilemanager.data.Scanner
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -87,6 +92,14 @@ fun CleanerScreen(
 
     var scanning by remember { mutableStateOf(false) }
     var scannedCount by remember { mutableIntStateOf(0) }
+    var partialScan by remember { mutableStateOf(false) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+
+    // Leaving the Cleaner stops any running scan for real: the scan
+    // functions poll shouldContinue, tied to the cancelled job.
+    DisposableEffect(Unit) {
+        onDispose { scanJob?.cancel() }
+    }
     var busy by remember { mutableStateOf(false) }
     var deleteProgress by remember { mutableStateOf<OpProgress?>(null) }
 
@@ -103,48 +116,69 @@ fun CleanerScreen(
     var confirmText by remember { mutableStateOf("") }
 
     fun scanEmpty() {
-        if (scanning) return
+        scanJob?.cancel()
         scanning = true
         scannedCount = 0
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                Cleaner.scanEmptyFolders(roots) { scannedCount = it }
+        scanJob = scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                Cleaner.scanEmptyFoldersOutcome(
+                    roots,
+                    shouldContinue = { job.isActive },
+                ) { scannedCount = it }
             }
-            emptyFolders = result
-            emptySelected = emptySet()
-            scanning = false
+            if (isActive) {
+                emptyFolders = outcome.items
+                partialScan = outcome.partial
+                emptySelected = emptySet()
+                scanning = false
+            }
         }
     }
 
     fun scanDuplicates() {
-        if (scanning) return
+        scanJob?.cancel()
         scanning = true
         scannedCount = 0
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                Cleaner.scanDuplicates(roots) { scannedCount = it }
+        scanJob = scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                Cleaner.scanDuplicatesOutcome(
+                    roots,
+                    shouldContinue = { job.isActive },
+                ) { scannedCount = it }
             }
-            duplicateGroups = result
-            // Pre-selected: every copy except the first in each group.
-            // Deletion still happens only after confirmation.
-            duplicateSelected = result.flatMap { group ->
-                group.files.drop(1).map { it.absolutePath }
-            }.toSet()
-            scanning = false
+            if (isActive) {
+                duplicateGroups = outcome.items
+                partialScan = outcome.partial
+                // Pre-selected: every copy except the first in each group.
+                // Deletion still happens only after confirmation.
+                duplicateSelected = outcome.items.flatMap { group ->
+                    group.files.drop(1).map { it.absolutePath }
+                }.toSet()
+                scanning = false
+            }
         }
     }
 
     fun scanLarge() {
-        if (scanning) return
+        scanJob?.cancel()
         scanning = true
         scannedCount = 0
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                Cleaner.scanLargeFiles(roots) { scannedCount = it }
+        scanJob = scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                Cleaner.scanLargeFilesOutcome(
+                    roots,
+                    shouldContinue = { job.isActive },
+                ) { scannedCount = it }
             }
-            largeFiles = result
-            largeSelected = emptySet()
-            scanning = false
+            if (isActive) {
+                largeFiles = outcome.items
+                partialScan = outcome.partial
+                largeSelected = emptySet()
+                scanning = false
+            }
         }
     }
 
@@ -194,6 +228,7 @@ fun CleanerScreen(
             }
             deleteProgress = null
             busy = false
+            Scanner.invalidateCaches()
             snackbar.showSnackbar(message)
             after()
         }
@@ -353,6 +388,18 @@ fun CleanerScreen(
                         },
                     )
                 }
+            }
+
+            if (!scanning && partialScan) {
+                Text(
+                    "Partial results — storage is very large, so the " +
+                        "scan stopped at its safety limit.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
             }
 
             if (scanning) {

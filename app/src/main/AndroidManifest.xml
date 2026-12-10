@@ -35,10 +35,13 @@
         android:theme="@style/Theme.SpFileManager"
         tools:targetApi="29">
 
+        <!-- supportsPictureInPicture + smallestScreenSize/screenLayout
+             configChanges are required for video PiP without recreation. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
             android:label="@string/app_name"
             android:theme="@style/Theme.SpFileManager">

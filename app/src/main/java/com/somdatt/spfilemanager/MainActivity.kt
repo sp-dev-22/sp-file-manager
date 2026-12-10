@@ -5,8 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.app.PictureInPictureParams
+import android.content.res.Configuration
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +27,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,13 +50,70 @@ import com.somdatt.spfilemanager.ui.CleanerScreen
 import com.somdatt.spfilemanager.ui.ClipboardState
 import com.somdatt.spfilemanager.ui.FileListScreen
 import com.somdatt.spfilemanager.ui.HomeScreen
+import com.somdatt.spfilemanager.ui.PlayerLibraryScreen
 import com.somdatt.spfilemanager.ui.ImageViewerScreen
 import com.somdatt.spfilemanager.ui.PdfViewerScreen
 import com.somdatt.spfilemanager.ui.TextViewerScreen
 import com.somdatt.spfilemanager.ui.VideoPlayerScreen
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * Home / PiP button while a video is playing: shrink into
+     * picture-in-picture instead of pausing. The video screen keeps
+     * [pipAutoEnter] and the aspect ratio up to date; it is cleared
+     * when the player closes, so leaving from any other screen behaves
+     * normally.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!pipAutoEnter) return
+        try {
+            val value = (pipAspectWidth.toFloat() /
+                pipAspectHeight.coerceAtLeast(1).toFloat())
+                .coerceIn(0.42f, 2.38f)
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational((value * 100).toInt(), 100))
+                    .build()
+            )
+        } catch (e: Exception) {
+            // PiP unsupported/disabled on this phone: normal backgrounding.
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _isInPip.value = isInPictureInPictureMode
+    }
+
+    companion object {
+        /** Set by the video player while a video is playing. */
+        @Volatile
+        var pipAutoEnter: Boolean = false
+
+        @Volatile
+        var pipAspectWidth: Int = 16
+
+        @Volatile
+        var pipAspectHeight: Int = 9
+
+        private val _isInPip = MutableStateFlow(false)
+
+        /** True while the activity is in picture-in-picture mode. */
+        val isInPip: StateFlow<Boolean> = _isInPip
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Edge-to-edge: screens consume system-bar insets via Scaffold
@@ -120,7 +181,8 @@ private sealed interface Dest {
     data class Category(val kind: CategoryKind) : Dest
     data object CleanerDest : Dest
     data class ImageView(val files: List<File>, val index: Int) : Dest
-    data class VideoView(val file: File) : Dest
+    data class VideoView(val files: List<File>, val index: Int) : Dest
+    data object PlayerLibrary : Dest
     data class AudioView(val files: List<File>, val index: Int) : Dest
     data class PdfView(val file: File) : Dest
     data class TextView(val file: File) : Dest
@@ -135,7 +197,29 @@ private fun SpFileManagerApp() {
     var permissionRefresh by remember { mutableIntStateOf(0) }
     var unknownFile by remember { mutableStateOf<File?>(null) }
 
-    val volumes = remember(permissionRefresh) { Storage.volumes(context) }
+    // Launch-time rule: the first frame must not wait on StorageManager /
+    // StatFs / canonicalPath. Start from a cheap placeholder (primary
+    // root, sizes unknown) and fill real values in from IO; Storage
+    // caches them, so returning to Home does not re-query.
+    var volumes by remember {
+        mutableStateOf(
+            listOf(
+                com.somdatt.spfilemanager.data.VolumeInfo(
+                    root = Storage.primaryRoot(),
+                    label = "Internal Storage",
+                    isPrimary = true,
+                    isRemovable = false,
+                    totalBytes = 0L,
+                    freeBytes = 0L,
+                )
+            )
+        )
+    }
+    LaunchedEffect(permissionRefresh) {
+        volumes = withContext(Dispatchers.IO) {
+            Storage.volumesCached(context)
+        }
+    }
     val roots = remember(volumes) { volumes.map { it.root } }
     val hasAllFiles = remember(permissionRefresh) {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -237,7 +321,25 @@ private fun SpFileManagerApp() {
                     .ifEmpty { listOf(file) }
                 push(Dest.ImageView(images, images.indexOf(file).coerceAtLeast(0)))
             }
-            FileKind.VIDEO -> push(Dest.VideoView(file))
+            FileKind.VIDEO -> {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                val videos = siblings.filter {
+                    FileTypes.kindFromName(it.name) == FileKind.VIDEO
+                }
+                    .ifEmpty { listOf(file) }
+                push(
+                    Dest.VideoView(
+                        videos,
+                        videos.indexOf(file).coerceAtLeast(0)
+                    )
+                )
+            }
             FileKind.AUDIO -> {
                 if (Build.VERSION.SDK_INT >= 33 &&
                     ContextCompat.checkSelfPermission(
@@ -270,13 +372,21 @@ private fun SpFileManagerApp() {
             onOpenVolume = { navigateToDir(it) },
             onOpenCategory = { push(Dest.Category(it)) },
             onOpenCleaner = { push(Dest.CleanerDest) },
+            onOpenPlayerLibrary = { push(Dest.PlayerLibrary) },
         )
 
         is Dest.Browse -> FileListScreen(
             title = dest.dir.name.ifEmpty { dest.dir.absolutePath },
             browseDir = dest.dir,
             breadcrumb = breadcrumbFor(dest.dir, roots),
-            loadFiles = { Scanner.listDir(dest.dir) },
+            loadFiles = { force ->
+                val job = currentCoroutineContext()
+                Scanner.listDirCached(
+                    dest.dir,
+                    forceRefresh = force,
+                    shouldContinue = { job.isActive },
+                )
+            },
             clipboard = clipboard,
             onClipboardChange = { clipboard = it },
             onOpenDir = { navigateToDir(it) },
@@ -289,7 +399,14 @@ private fun SpFileManagerApp() {
             title = dest.kind.title,
             browseDir = null,
             breadcrumb = emptyList(),
-            loadFiles = { Scanner.category(context, dest.kind, roots) },
+            loadFiles = { force ->
+                val job = currentCoroutineContext()
+                Scanner.categoryOutcome(
+                    context, dest.kind, roots,
+                    forceRefresh = force,
+                    shouldContinue = { job.isActive },
+                )
+            },
             clipboard = clipboard,
             onClipboardChange = { clipboard = it },
             onOpenDir = { navigateToDir(it) },
@@ -311,8 +428,14 @@ private fun SpFileManagerApp() {
         )
 
         is Dest.VideoView -> VideoPlayerScreen(
-            file = dest.file,
+            files = dest.files,
+            initialIndex = dest.index,
             onBack = { pop() },
+        )
+
+        Dest.PlayerLibrary -> PlayerLibraryScreen(
+            onBack = { pop() },
+            onOpenFile = { file, siblings -> openFile(file, siblings) },
         )
 
         is Dest.AudioView -> AudioPlayerScreen(

@@ -17,6 +17,8 @@ import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,15 +55,38 @@ data class FileEntry(
     val file: File get() = File(path)
 
     companion object {
-        /** Capture metadata from [file] once (size is 0 for folders). */
+        /**
+         * Capture metadata from [file] with ONE stat
+         * (BasicFileAttributes gives directory/size/modified together;
+         * size is 0 for folders). Falls back to File getters if the
+         * attributes cannot be read.
+         */
         fun fromFile(file: File): FileEntry {
-            val isDir = file.isDirectory
+            var isDir = false
+            var size = 0L
+            var modified = 0L
+            try {
+                val attrs = Files.readAttributes(
+                    file.toPath(), BasicFileAttributes::class.java
+                )
+                isDir = attrs.isDirectory
+                size = if (isDir) 0L else attrs.size().coerceAtLeast(0L)
+                modified = attrs.lastModifiedTime().toMillis()
+            } catch (e: Exception) {
+                isDir = try { file.isDirectory } catch (ignored: Exception) { false }
+                size = if (isDir) 0L else try {
+                    file.length().coerceAtLeast(0L)
+                } catch (ignored: Exception) {
+                    0L
+                }
+                modified = try { file.lastModified() } catch (ignored: Exception) { 0L }
+            }
             return FileEntry(
                 name = file.name,
                 path = file.absolutePath,
                 isDirectory = isDir,
-                size = if (isDir) 0L else file.length(),
-                lastModified = file.lastModified(),
+                size = size,
+                lastModified = modified,
                 kind = if (isDir) FileKind.FOLDER else FileTypes.kindFromName(file.name),
             )
         }
@@ -170,6 +195,26 @@ data class VolumeInfo(
 object Storage {
     fun primaryRoot(): File = Environment.getExternalStorageDirectory()
 
+    // Volume discovery (StorageManager + StatFs + canonicalPath) is not
+    // free, so it is cached briefly and always called off the UI thread.
+    // File operations invalidate the cache so free space stays honest.
+    @Volatile
+    private var cachedVolumes: Pair<Long, List<VolumeInfo>>? = null
+
+    fun volumesCached(context: Context): List<VolumeInfo> {
+        val now = System.currentTimeMillis()
+        cachedVolumes?.let { (at, volumes) ->
+            if (now - at < 30_000L) return volumes
+        }
+        val fresh = volumes(context)
+        cachedVolumes = now to fresh
+        return fresh
+    }
+
+    fun invalidateCache() {
+        cachedVolumes = null
+    }
+
     fun volumes(context: Context): List<VolumeInfo> {
         val result = mutableListOf<VolumeInfo>()
         val seen = mutableSetOf<String>()
@@ -233,19 +278,83 @@ object Storage {
 
 // ---------------------------------------------------------------------------
 // Listing / scanning
+//
+// Scan rules (v1.0.2 upgrade). Normal browsing is never filtered: opening
+// a folder lists exactly its direct children, hidden files included.
+// The skips below apply only to aggregation scans (categories, cleaner,
+// search):
+//  - Android/data and Android/obb are never entered (other apps' data),
+//    unless the user explicitly browses there folder by folder.
+//  - Hidden dot-folders/dot-files are skipped in category + cleaner
+//    scans (search inside a folder the user opened still finds them).
+//  - Media category walk-fallback respects .nomedia folders; the
+//    MediaStore path already excludes them because Android does not
+//    index .nomedia media.
+//  - Symlink loops cannot hang a scan: each canonical directory is
+//    entered at most once per scan.
+//  - Depth and visited/result caps bound every scan; hitting a cap (or
+//    cancellation) is reported as partial instead of silently pretending
+//    the result is complete.
+//  - Unreadable directories are skipped silently.
+//  - Every scan takes a shouldContinue check so leaving the screen or
+//    starting a new scan actually stops the work.
 // ---------------------------------------------------------------------------
+
+/** Scan result plus honesty flags: [partial] = a cap/cancel cut it short. */
+data class ScanOutcome<T>(
+    val items: List<T>,
+    val partial: Boolean = false,
+    val visited: Int = 0,
+)
+
+/** One-pass category count + total size for the Home tiles. */
+data class CategorySummary(
+    val kind: CategoryKind,
+    val count: Int,
+    val totalBytes: Long,
+)
+
+/** On-demand folder totals for the Details dialog (single walk). */
+data class FolderStats(
+    val fileCount: Int,
+    val folderCount: Int,
+    val totalBytes: Long,
+    val partial: Boolean,
+)
 
 object Scanner {
     /** Cap so a huge storage never makes a category list unusable on low RAM. */
     const val MAX_CATEGORY_RESULTS = 2000
     const val MAX_SCAN_VISITED = 80_000
     const val LARGE_FILE_MIN_BYTES = 10L * 1024 * 1024
+    private const val MAX_WALK_DEPTH = 24
+
+    // Small bounded caches. Keys include the folder's lastModified where
+    // that is a meaningful invalidation signal; file operations and the
+    // explicit Refresh button invalidate/bypass them.
+    private val listDirCache =
+        LinkedHashMap<String, Pair<Long, List<FileEntry>>>()
+    private val folderStatsCache =
+        LinkedHashMap<String, Pair<Long, FolderStats>>()
+    private val categoryCache =
+        HashMap<CategoryKind, Pair<Long, ScanOutcome<FileEntry>>>()
+    @Volatile
+    private var summariesCache: Pair<Long, List<CategorySummary>>? = null
+
+    /** Drop every cached scan/calculation (after copy/move/delete/rename). */
+    fun invalidateCaches() {
+        synchronized(listDirCache) { listDirCache.clear() }
+        synchronized(folderStatsCache) { folderStatsCache.clear() }
+        synchronized(categoryCache) { categoryCache.clear() }
+        summariesCache = null
+        Storage.invalidateCache()
+    }
 
     /**
-     * Direct children of [dir] only, as metadata snapshots. Sorting uses the
-     * cached fields, so no row ever stats the filesystem while rendering.
-     * This is also the single central hidden-file filter point (v1.1 Hide
-     * Files will hook in here); v1.0 shows everything by default.
+     * Direct children of [dir] only, as metadata snapshots (one stat per
+     * child via BasicFileAttributes). Sorting uses the cached fields, so
+     * no row ever stats the filesystem while rendering. Nested folders
+     * are not touched until opened — this is the lazy-scan rule.
      */
     fun listDir(dir: File, showHidden: Boolean = true): List<FileEntry> {
         val all = try {
@@ -264,10 +373,118 @@ object Scanner {
         )
     }
 
+    /**
+     * [listDir] with a small cache keyed by path + folder lastModified:
+     * re-entering a folder that has not changed is instant and does not
+     * re-stat every child. [forceRefresh] (the Refresh button) bypasses.
+     */
+    fun listDirCached(
+        dir: File,
+        forceRefresh: Boolean = false,
+        shouldContinue: () -> Boolean = { true },
+    ): ScanOutcome<FileEntry> {
+        val dirModified = try {
+            dir.lastModified()
+        } catch (e: Exception) {
+            0L
+        }
+        if (!forceRefresh) {
+            synchronized(listDirCache) {
+                listDirCache[dir.absolutePath]?.let { (at, entries) ->
+                    if (at == dirModified) {
+                        return ScanOutcome(entries, partial = false, visited = entries.size)
+                    }
+                }
+            }
+        }
+        if (!shouldContinue()) return ScanOutcome(emptyList(), partial = true)
+        val entries = listDir(dir)
+        synchronized(listDirCache) {
+            listDirCache[dir.absolutePath] = dirModified to entries
+            while (listDirCache.size > 24) {
+                listDirCache.remove(listDirCache.keys.first())
+            }
+        }
+        return ScanOutcome(entries, partial = false, visited = entries.size)
+    }
+
     fun childCount(dir: File): Int = try {
         dir.list()?.size ?: 0
     } catch (e: Exception) {
         0
+    }
+
+    /**
+     * Folder file/folder counts + total size in ONE walk, computed only
+     * on demand (Details dialog), cached by path + folder lastModified.
+     * Symlink loops are entered once; unreadable dirs are skipped; the
+     * visited cap reports [FolderStats.partial] honestly.
+     */
+    fun folderStats(
+        dir: File,
+        shouldContinue: () -> Boolean = { true },
+    ): FolderStats {
+        val dirModified = try {
+            dir.lastModified()
+        } catch (e: Exception) {
+            0L
+        }
+        synchronized(folderStatsCache) {
+            folderStatsCache[dir.absolutePath]?.let { (at, stats) ->
+                if (at == dirModified) return stats
+            }
+        }
+        var files = 0
+        var folders = 0
+        var bytes = 0L
+        var visited = 0
+        var partial = false
+        val seenDirs = HashSet<String>()
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            if (visited > MAX_SCAN_VISITED) {
+                partial = true
+                break
+            }
+            if (visited % 512 == 0 && !shouldContinue()) {
+                partial = true
+                break
+            }
+            val current = stack.removeLast()
+            val canonical = try {
+                current.canonicalPath
+            } catch (e: Exception) {
+                current.absolutePath
+            }
+            if (!seenDirs.add(canonical)) continue
+            val children = try {
+                current.listFiles()
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            for (child in children) {
+                visited++
+                val entry = FileEntry.fromFile(child)
+                if (entry.isDirectory) {
+                    folders++
+                    stack.addLast(child)
+                } else {
+                    files++
+                    bytes += entry.size.coerceAtLeast(0L)
+                }
+            }
+        }
+        val stats = FolderStats(files, folders, bytes, partial)
+        if (!partial) {
+            synchronized(folderStatsCache) {
+                folderStatsCache[dir.absolutePath] = dirModified to stats
+                while (folderStatsCache.size > 32) {
+                    folderStatsCache.remove(folderStatsCache.keys.first())
+                }
+            }
+        }
+        return stats
     }
 
     /** True for dirs the cleaner/category scans must never descend into. */
@@ -283,50 +500,113 @@ object Scanner {
         path.contains("/Android/data/") || path.contains("/Android/obb/")
 
     /**
-     * Walk [roots] collecting files matching [predicate]. Protected dirs
-     * (Android/data, Android/obb) and hidden dirs are skipped. Bounded by
-     * [MAX_SCAN_VISITED] visited entries and [limit] results.
+     * Walk [roots] collecting files matching [predicate] as metadata
+     * snapshots (one stat per visited child; sizes are already in the
+     * entry, so callers never stat again). Aggregation scan rules apply
+     * (see the section comment): protected dirs, hidden entries,
+     * optional .nomedia, symlink-loop guard, depth + visited + result
+     * caps with a partial flag, and cancellation via [shouldContinue].
      */
+    fun walkEntries(
+        roots: List<File>,
+        limit: Int = MAX_CATEGORY_RESULTS,
+        skipHidden: Boolean = true,
+        respectNomedia: Boolean = false,
+        maxDepth: Int = MAX_WALK_DEPTH,
+        shouldContinue: () -> Boolean = { true },
+        onProgress: ((Int) -> Unit)? = null,
+        predicate: (FileEntry) -> Boolean,
+    ): ScanOutcome<FileEntry> {
+        val results = mutableListOf<FileEntry>()
+        val rootPaths = roots.mapTo(HashSet()) { it.absolutePath }
+        val seenDirs = HashSet<String>()
+        var visited = 0
+        var partial = false
+        // (dir, depth, isExplicitRoot)
+        val stack = ArrayDeque<Triple<File, Int, Boolean>>()
+        roots.forEach { root ->
+            val isDir = try {
+                root.isDirectory
+            } catch (e: Exception) {
+                false
+            }
+            if (isDir) stack.addLast(Triple(root, 0, true))
+        }
+        while (stack.isNotEmpty()) {
+            if (visited > MAX_SCAN_VISITED || results.size >= limit) {
+                partial = true
+                break
+            }
+            if (visited % 256 == 0 && !shouldContinue()) {
+                partial = true
+                break
+            }
+            val (current, depth, isRoot) = stack.removeLast()
+            val canonical = try {
+                current.canonicalPath
+            } catch (e: Exception) {
+                current.absolutePath
+            }
+            if (!seenDirs.add(canonical)) continue // symlink loop / revisit
+            val children = try {
+                current.listFiles()
+            } catch (e: Exception) {
+                null
+            } ?: continue // unreadable dir: skip silently
+            if (respectNomedia && !isRoot &&
+                children.any { it.name == ".nomedia" }
+            ) {
+                continue
+            }
+            for (child in children) {
+                visited++
+                if (visited > MAX_SCAN_VISITED || results.size >= limit) {
+                    partial = true
+                    break
+                }
+                if (onProgress != null && visited % 500 == 0) {
+                    onProgress(visited)
+                }
+                val entry = FileEntry.fromFile(child)
+                if (entry.isDirectory) {
+                    if (isProtectedDir(child)) continue
+                    if (skipHidden && child.name.startsWith(".") &&
+                        child.absolutePath !in rootPaths
+                    ) continue
+                    if (depth + 1 <= maxDepth) {
+                        stack.addLast(Triple(child, depth + 1, false))
+                    } else {
+                        partial = true
+                    }
+                } else {
+                    if (skipHidden && child.name.startsWith(".")) continue
+                    if (predicate(entry)) results.add(entry)
+                }
+            }
+        }
+        return ScanOutcome(results, partial, visited)
+    }
+
+    /** File-based wrapper over [walkEntries] for existing callers. */
     fun walkFiles(
         roots: List<File>,
         limit: Int = MAX_CATEGORY_RESULTS,
         skipHidden: Boolean = true,
         onProgress: ((Int) -> Unit)? = null,
         predicate: (File) -> Boolean,
-    ): List<File> {
-        val results = mutableListOf<File>()
-        val rootPaths = roots.mapTo(HashSet()) { it.absolutePath }
-        var visited = 0
-        val stack = ArrayDeque<File>()
-        roots.forEach { if (it.exists()) stack.addLast(it) }
-        while (stack.isNotEmpty()) {
-            if (visited > MAX_SCAN_VISITED || results.size >= limit) break
-            val current = stack.removeLast()
-            visited++
-            if (onProgress != null && visited % 500 == 0) onProgress(visited)
-            if (current.isDirectory) {
-                if (isProtectedDir(current)) continue
-                if (skipHidden && current.name.startsWith(".") &&
-                    current.absolutePath !in rootPaths
-                ) continue
-                val children = try {
-                    current.listFiles()
-                } catch (e: Exception) {
-                    null
-                } ?: continue
-                for (child in children) stack.addLast(child)
-            } else if (current.isFile) {
-                if (skipHidden && current.name.startsWith(".")) continue
-                if (predicate(current)) results.add(current)
-            }
-        }
-        return results
-    }
+    ): List<File> = walkEntries(
+        roots = roots,
+        limit = limit,
+        skipHidden = skipHidden,
+        onProgress = onProgress,
+    ) { entry -> predicate(entry.file) }.items.map { it.file }
 
     /**
-     * MediaStore query built straight from the cursor — path, size, modified
-     * time and display name come from the provider, so there is no
-     * File.exists()/stat per row. Empty list on any failure.
+     * MediaStore query built straight from the cursor — path, size,
+     * modified time and display name come from the provider, so there is
+     * no File.exists()/stat per row. Protected (Android/data, Android/obb)
+     * and hidden-segment paths are excluded in the selection itself.
+     * Empty outcome on any failure.
      */
     private fun mediaStoreEntries(
         context: Context,
@@ -334,9 +614,24 @@ object Scanner {
         selection: String? = null,
         selectionArgs: Array<String>? = null,
         sortOrder: String = MediaStore.MediaColumns.DATE_MODIFIED + " DESC",
-    ): List<FileEntry> {
+        shouldContinue: () -> Boolean = { true },
+    ): ScanOutcome<FileEntry> {
         val entries = mutableListOf<FileEntry>()
         val seenPaths = HashSet<String>()
+        var partial = false
+        val guardSelection =
+            "${MediaStore.MediaColumns.DATA} NOT LIKE ? AND " +
+                "${MediaStore.MediaColumns.DATA} NOT LIKE ? AND " +
+                "${MediaStore.MediaColumns.DATA} NOT LIKE ?"
+        val guardArgs = arrayOf(
+            "%/Android/data/%", "%/Android/obb/%", "%/.%"
+        )
+        val fullSelection = if (selection.isNullOrEmpty()) {
+            guardSelection
+        } else {
+            "($selection) AND $guardSelection"
+        }
+        val fullArgs = (selectionArgs ?: emptyArray()) + guardArgs
         try {
             val projection = arrayOf(
                 MediaStore.MediaColumns.DATA,
@@ -347,16 +642,28 @@ object Scanner {
             context.contentResolver.query(
                 collection,
                 projection,
-                selection,
-                selectionArgs,
+                fullSelection,
+                fullArgs,
                 sortOrder
             )?.use { cursor ->
                 val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 if (dataIdx < 0) return@use
                 val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                val modifiedIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                while (cursor.moveToNext() && entries.size < MAX_CATEGORY_RESULTS) {
+                val modifiedIdx =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val nameIdx =
+                    cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                var rows = 0
+                while (cursor.moveToNext()) {
+                    rows++
+                    if (rows % 512 == 0 && !shouldContinue()) {
+                        partial = true
+                        break
+                    }
+                    if (entries.size >= MAX_CATEGORY_RESULTS) {
+                        partial = true
+                        break
+                    }
                     val path = cursor.getString(dataIdx) ?: continue
                     if (path.isEmpty() || isProtectedPath(path)) continue
                     if (!seenPaths.add(path)) continue
@@ -383,7 +690,7 @@ object Scanner {
         } catch (e: Exception) {
             // No permission / provider error: caller may fall back to a walk.
         }
-        return entries
+        return ScanOutcome(entries, partial, entries.size)
     }
 
     /** MIME types for the Documents category (documents + plain-text types). */
@@ -421,45 +728,92 @@ object Scanner {
     }
 
     /**
-     * Category contents. MediaStore first for every kind (fast, works with
-     * media permission alone); only when MediaStore returns nothing AND
-     * all-files access is granted does it fall back to a bounded filesystem
-     * walk. Never throws.
+     * Category contents with a partial flag. MediaStore first for every
+     * kind (fast, works with media permission alone, .nomedia already
+     * respected by Android's indexer); only when MediaStore returns
+     * nothing AND all-files access is granted does it fall back to a
+     * bounded filesystem walk (media kinds respect .nomedia there too).
+     * Results are cached for 30 s; [forceRefresh] bypasses. Never throws.
      */
-    fun category(context: Context, kind: CategoryKind, roots: List<File>): List<FileEntry> {
+    fun categoryOutcome(
+        context: Context,
+        kind: CategoryKind,
+        roots: List<File>,
+        forceRefresh: Boolean = false,
+        shouldContinue: () -> Boolean = { true },
+    ): ScanOutcome<FileEntry> {
+        if (!forceRefresh) {
+            synchronized(categoryCache) {
+                categoryCache[kind]?.let { (at, outcome) ->
+                    if (System.currentTimeMillis() - at < 30_000L) {
+                        return outcome
+                    }
+                }
+            }
+        }
+        val outcome = computeCategory(context, kind, roots, shouldContinue)
+        if (!outcome.partial) {
+            synchronized(categoryCache) {
+                categoryCache[kind] = System.currentTimeMillis() to outcome
+            }
+        }
+        return outcome
+    }
+
+    fun category(
+        context: Context,
+        kind: CategoryKind,
+        roots: List<File>,
+    ): List<FileEntry> = categoryOutcome(context, kind, roots).items
+
+    private fun computeCategory(
+        context: Context,
+        kind: CategoryKind,
+        roots: List<File>,
+        shouldContinue: () -> Boolean,
+    ): ScanOutcome<FileEntry> {
         // Pre-API-29 there is no Downloads collection: direct children of
         // the Download folders only (no recursive walk).
         if (kind == CategoryKind.DOWNLOADS && Build.VERSION.SDK_INT < 29) {
-            return roots
+            val items = roots
                 .flatMap { listDir(File(it, "Download"), showHidden = false) }
                 .filter { !it.isDirectory }
                 .sortedByDescending { it.lastModified }
                 .take(MAX_CATEGORY_RESULTS)
+            return ScanOutcome(items, partial = false, visited = items.size)
         }
 
         val filesUri = MediaStore.Files.getContentUri("external")
-        val fromStore: List<FileEntry> = when (kind) {
+        val fromStore: ScanOutcome<FileEntry> = when (kind) {
             CategoryKind.IMAGES -> mediaStoreEntries(
-                context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                shouldContinue = shouldContinue,
             )
             CategoryKind.VIDEOS -> mediaStoreEntries(
-                context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                shouldContinue = shouldContinue,
             )
             CategoryKind.AUDIO -> mediaStoreEntries(
-                context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                shouldContinue = shouldContinue,
             )
             CategoryKind.DOWNLOADS -> mediaStoreEntries(
-                context, MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                context, MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                shouldContinue = shouldContinue,
             )
             CategoryKind.DOCUMENTS -> {
                 val (selection, args) = documentsSelection()
-                mediaStoreEntries(context, filesUri, selection, args)
+                mediaStoreEntries(
+                    context, filesUri, selection, args,
+                    shouldContinue = shouldContinue,
+                )
             }
             CategoryKind.APK -> mediaStoreEntries(
                 context,
                 filesUri,
                 "${MediaStore.MediaColumns.DATA} LIKE ?",
                 arrayOf("%.apk"),
+                shouldContinue = shouldContinue,
             )
             CategoryKind.LARGE -> mediaStoreEntries(
                 context,
@@ -467,116 +821,223 @@ object Scanner {
                 "${MediaStore.MediaColumns.SIZE} >= ?",
                 arrayOf(LARGE_FILE_MIN_BYTES.toString()),
                 sortOrder = MediaStore.MediaColumns.SIZE + " DESC",
+                shouldContinue = shouldContinue,
             )
         }
-        if (fromStore.isNotEmpty()) {
+        if (fromStore.items.isNotEmpty()) {
             return if (kind == CategoryKind.LARGE) {
-                fromStore.sortedByDescending { it.size }.take(300)
+                ScanOutcome(
+                    fromStore.items.sortedByDescending { it.size }.take(300),
+                    partial = fromStore.partial || fromStore.items.size > 300,
+                    visited = fromStore.visited,
+                )
             } else {
-                fromStore.take(MAX_CATEGORY_RESULTS)
+                fromStore
             }
         }
-        if (!Storage.hasAllFilesAccess()) return emptyList()
+        if (!Storage.hasAllFilesAccess()) {
+            return ScanOutcome(emptyList(), partial = fromStore.partial)
+        }
 
         // Bounded walk fallback (all-files access only).
         if (kind == CategoryKind.LARGE) {
-            val sizes = HashMap<String, Long>()
-            val walked = walkFiles(roots, limit = MAX_SCAN_VISITED) { file ->
-                val length = file.length()
-                if (length >= LARGE_FILE_MIN_BYTES) {
-                    sizes[file.absolutePath] = length
-                    true
-                } else false
-            }
-            return walked
-                .map { file ->
-                    FileEntry(
-                        name = file.name,
-                        path = file.absolutePath,
-                        isDirectory = false,
-                        size = sizes[file.absolutePath] ?: 0L,
-                        lastModified = file.lastModified(),
-                        kind = FileTypes.kindFromName(file.name),
-                    )
-                }
-                .sortedByDescending { it.size }
-                .take(300)
+            val walked = walkEntries(
+                roots,
+                limit = MAX_SCAN_VISITED,
+                shouldContinue = shouldContinue,
+            ) { entry -> entry.size >= LARGE_FILE_MIN_BYTES }
+            val sorted = walked.items.sortedByDescending { it.size }
+            return ScanOutcome(
+                sorted.take(300),
+                partial = walked.partial || sorted.size > 300,
+                visited = walked.visited,
+            )
         }
+        val downloadDirs = roots.map { File(it, "Download") }
+            .filter { it.isDirectory }
         val walked = when (kind) {
-            CategoryKind.IMAGES -> walkFiles(roots) { FileTypes.ext(it) in FileTypes.imageExt }
-            CategoryKind.VIDEOS -> walkFiles(roots) { FileTypes.ext(it) in FileTypes.videoExt }
-            CategoryKind.AUDIO -> walkFiles(roots) { FileTypes.ext(it) in FileTypes.audioExt }
-            CategoryKind.DOCUMENTS -> walkFiles(roots) {
-                val e = FileTypes.ext(it)
+            CategoryKind.IMAGES -> walkEntries(
+                roots, respectNomedia = true, shouldContinue = shouldContinue,
+            ) { FileTypes.extFromName(it.name) in FileTypes.imageExt }
+            CategoryKind.VIDEOS -> walkEntries(
+                roots, respectNomedia = true, shouldContinue = shouldContinue,
+            ) { FileTypes.extFromName(it.name) in FileTypes.videoExt }
+            CategoryKind.AUDIO -> walkEntries(
+                roots, respectNomedia = true, shouldContinue = shouldContinue,
+            ) { FileTypes.extFromName(it.name) in FileTypes.audioExt }
+            CategoryKind.DOCUMENTS -> walkEntries(
+                roots, shouldContinue = shouldContinue,
+            ) {
+                val e = FileTypes.extFromName(it.name)
                 e in FileTypes.docExt || e in FileTypes.textExt
             }
-            CategoryKind.APK -> walkFiles(roots) { FileTypes.ext(it) == "apk" }
+            CategoryKind.APK -> walkEntries(
+                roots, shouldContinue = shouldContinue,
+            ) { FileTypes.extFromName(it.name) == "apk" }
             CategoryKind.DOWNLOADS -> {
-                val downloadDirs = roots.map { File(it, "Download") }.filter { it.isDirectory }
-                if (downloadDirs.isEmpty()) emptyList()
-                else walkFiles(downloadDirs) { true }
+                if (downloadDirs.isEmpty()) {
+                    ScanOutcome(emptyList())
+                } else {
+                    walkEntries(
+                        downloadDirs, shouldContinue = shouldContinue,
+                    ) { true }
+                }
             }
-            CategoryKind.LARGE -> emptyList() // handled above
+            CategoryKind.LARGE -> ScanOutcome(emptyList()) // handled above
         }
-        return walked
-            .map { FileEntry.fromFile(it) }
-            .sortedByDescending { it.lastModified }
-            .take(MAX_CATEGORY_RESULTS)
+        return ScanOutcome(
+            walked.items.sortedByDescending { it.lastModified },
+            partial = walked.partial,
+            visited = walked.visited,
+        )
     }
 
     /**
-     * Recursive name search under [root], bounded (depth 8, 500 results).
-     * Direct-children matches come first, then deeper ones. Protected dirs
-     * are never entered. On-demand only — call from a background dispatcher.
+     * Home-tile category counts + total sizes in ONE MediaStore pass
+     * (path + size columns only, classified by extension in memory).
+     * Cached for 60 s, cancellable, row-capped. Counts are MediaStore's
+     * view: protected/hidden/.nomedia content is excluded by the same
+     * rules as the category lists. Empty on any failure — the tiles
+     * simply show no numbers then.
      */
-    fun search(root: File, query: String): List<FileEntry> {
+    fun categorySummaries(
+        context: Context,
+        shouldContinue: () -> Boolean = { true },
+    ): List<CategorySummary> {
+        summariesCache?.let { (at, summaries) ->
+            if (System.currentTimeMillis() - at < 60_000L) return summaries
+        }
+        val counts = HashMap<CategoryKind, Int>()
+        val sizes = HashMap<CategoryKind, Long>()
+        fun add(kind: CategoryKind, size: Long) {
+            counts[kind] = (counts[kind] ?: 0) + 1
+            sizes[kind] = (sizes[kind] ?: 0L) + size.coerceAtLeast(0L)
+        }
+        var rows = 0
+        try {
+            val projection = arrayOf(
+                MediaStore.MediaColumns.DATA,
+                MediaStore.MediaColumns.SIZE,
+            )
+            context.contentResolver.query(
+                MediaStore.Files.getContentUri("external"),
+                projection,
+                "${MediaStore.MediaColumns.DATA} NOT LIKE ? AND " +
+                    "${MediaStore.MediaColumns.DATA} NOT LIKE ? AND " +
+                    "${MediaStore.MediaColumns.DATA} NOT LIKE ?",
+                arrayOf("%/Android/data/%", "%/Android/obb/%", "%/.%"),
+                null,
+            )?.use { cursor ->
+                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                if (dataIdx < 0) return@use
+                while (cursor.moveToNext() && rows < 120_000) {
+                    rows++
+                    if (rows % 1024 == 0 && !shouldContinue()) break
+                    val path = cursor.getString(dataIdx) ?: continue
+                    val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                    val name = path.substringAfterLast('/')
+                    when (FileTypes.extFromName(name)) {
+                        in FileTypes.imageExt -> add(CategoryKind.IMAGES, size)
+                        in FileTypes.videoExt -> add(CategoryKind.VIDEOS, size)
+                        in FileTypes.audioExt -> add(CategoryKind.AUDIO, size)
+                        in FileTypes.docExt, in FileTypes.textExt ->
+                            add(CategoryKind.DOCUMENTS, size)
+                        "apk" -> add(CategoryKind.APK, size)
+                    }
+                    if (path.contains("/Download/") ||
+                        path.contains("/Downloads/")
+                    ) {
+                        add(CategoryKind.DOWNLOADS, size)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // No permission / provider error: tiles show no numbers.
+        }
+        val summaries = CategoryKind.entries.map { kind ->
+            CategorySummary(kind, counts[kind] ?: 0, sizes[kind] ?: 0L)
+        }
+        if (rows > 0) {
+            summariesCache = System.currentTimeMillis() to summaries
+        }
+        return summaries
+    }
+
+    /**
+     * Recursive name search under [root], bounded (depth 8, 500 results,
+     * visited cap), breadth-first so shallower matches come first.
+     * Protected dirs are never entered and symlink loops are entered
+     * once; hidden files ARE found (the user is searching a folder they
+     * opened). Cancellable via [shouldContinue]; partial is reported.
+     * On-demand only — call from a background dispatcher.
+     */
+    fun searchOutcome(
+        root: File,
+        query: String,
+        shouldContinue: () -> Boolean = { true },
+    ): ScanOutcome<FileEntry> {
         val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return emptyList()
+        if (q.isEmpty()) return ScanOutcome(emptyList())
         val found = mutableListOf<Pair<Int, FileEntry>>()
         var visited = 0
-        // Breadth-first so shallower matches are found (and kept) first.
+        var partial = false
+        val seenDirs = HashSet<String>()
         val queue = ArrayDeque<Pair<File, Int>>()
         queue.addLast(root to 0)
         while (queue.isNotEmpty()) {
-            if (visited > MAX_SCAN_VISITED || found.size >= 500) break
+            if (visited > MAX_SCAN_VISITED || found.size >= 500) {
+                partial = true
+                break
+            }
+            if (!shouldContinue()) {
+                partial = true
+                break
+            }
             val (current, depth) = queue.removeFirst()
+            val canonical = try {
+                current.canonicalPath
+            } catch (e: Exception) {
+                current.absolutePath
+            }
+            if (!seenDirs.add(canonical)) continue
             val children = try {
                 current.listFiles()
             } catch (e: Exception) {
                 null
             } ?: continue
             for (child in children) {
-                if (visited > MAX_SCAN_VISITED || found.size >= 500) break
+                if (visited > MAX_SCAN_VISITED || found.size >= 500) {
+                    partial = true
+                    break
+                }
                 visited++
                 val childDepth = depth + 1
-                val isDir = child.isDirectory
+                val entry = FileEntry.fromFile(child)
                 if (child.name.lowercase(Locale.ROOT).contains(q)) {
-                    found.add(
-                        childDepth to FileEntry(
-                            name = child.name,
-                            path = child.absolutePath,
-                            isDirectory = isDir,
-                            size = if (isDir) 0L else child.length(),
-                            lastModified = child.lastModified(),
-                            kind = if (isDir) FileKind.FOLDER
-                            else FileTypes.kindFromName(child.name),
-                        )
-                    )
+                    found.add(childDepth to entry)
                 }
-                if (isDir && childDepth < 8 && !isProtectedDir(child)) {
+                if (entry.isDirectory && childDepth < 8 &&
+                    !isProtectedDir(child)
+                ) {
                     queue.addLast(child to childDepth)
                 }
             }
         }
-        return found
+        val items = found
             .sortedWith(
                 compareBy<Pair<Int, FileEntry>> { it.first }
                     .thenByDescending { it.second.isDirectory }
                     .thenBy { it.second.name.lowercase(Locale.ROOT) }
             )
             .map { it.second }
+        return ScanOutcome(items, partial, visited)
     }
+
+    fun search(root: File, query: String): List<FileEntry> =
+        searchOutcome(root, query).items
 }
+
 
 // ---------------------------------------------------------------------------
 // File operations (all return a human-readable result; never throw)
@@ -654,7 +1115,12 @@ object FileOps {
             if (++visited > 1_000_000) break
             val current = stack.removeLast()
             if (current.isDirectory) {
-                if (!seenDirs.add(current.absolutePath)) continue
+                val canonical = try {
+                    current.canonicalPath
+                } catch (e: Exception) {
+                    current.absolutePath
+                }
+                if (!seenDirs.add(canonical)) continue
                 val children = try {
                     current.listFiles()
                 } catch (e: Exception) {
@@ -989,9 +1455,18 @@ object Thumbnails {
         return try {
             retriever.setDataSource(file.absolutePath)
             val bytes = retriever.embeddedPicture ?: return null
-            val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            if (full.width <= sizePx && full.height <= sizePx) full
-            else Bitmap.createScaledBitmap(full, sizePx, sizePx, true)
+            // Decode sampled: embedded art can be several megapixels and
+            // decoding it full-size just to shrink it wastes RAM/time.
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= sizePx &&
+                bounds.outHeight / (sample * 2) >= sizePx
+            ) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         } catch (e: Exception) {
             null
         } finally {

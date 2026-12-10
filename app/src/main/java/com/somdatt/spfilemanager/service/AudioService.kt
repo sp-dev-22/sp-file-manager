@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaPlayer
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -17,7 +18,10 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.somdatt.spfilemanager.MainActivity
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.PlayerStore
+import com.somdatt.spfilemanager.data.RepeatMode
 import java.io.File
+import kotlin.random.Random
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -30,23 +34,46 @@ data class AudioState(
     /** Wall-clock time (System.currentTimeMillis) when the sleep timer
      *  expires, or null when no sleep timer is set. */
     val sleepTimerEndAtMillis: Long? = null,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val shuffle: Boolean = false,
+    /** Playback speed 0.25x–3x. */
+    val speed: Float = 1f,
+    /** Volume boost in dB, 0–12 (LoudnessEnhancer gain). */
+    val volumeBoostDb: Int = 0,
+    /**
+     * True when this service is playing a video file's audio only
+     * (background / audio-only mode from the video player). The video
+     * screen takes playback back over when the same file is reopened.
+     */
+    val isVideoBackground: Boolean = false,
 ) {
     val currentPath: String? get() = playlist.getOrNull(index)
     val currentName: String get() = currentPath?.let { File(it).name } ?: ""
 }
 
 /**
- * Foreground service owning the audio MediaPlayer so playback continues in
- * the background with notification controls (play/pause, next, stop).
+ * Foreground service owning the background MediaPlayer so playback
+ * continues with notification controls (play/pause, next, stop).
+ * It serves both the audio player and the video player's
+ * background/audio-only mode — one engine, no duplication.
  * Same-process UI talks to it through intents + the [state] StateFlow.
- * The sleep timer also lives here so it fires while the app is backgrounded.
+ * The sleep timer also lives here so it fires while the app is
+ * backgrounded, and the resume position is saved periodically so
+ * Continue Watching/Listening survives the app being killed.
  */
 class AudioService : Service() {
 
     private var player: MediaPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val sleepTimerRunnable = Runnable { onSleepTimerExpired() }
+    private val savePositionRunnable = object : Runnable {
+        override fun run() {
+            if (_state.value.isPlaying) saveResumePosition()
+            handler.postDelayed(this, SAVE_INTERVAL_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,6 +81,13 @@ class AudioService : Service() {
         super.onCreate()
         instance = this
         createChannel()
+        _state.value = _state.value.copy(
+            repeatMode = PlayerStore.repeatMode(this),
+            shuffle = PlayerStore.shuffle(this),
+            speed = PlayerStore.audioSpeed(this),
+            volumeBoostDb = PlayerStore.volumeBoostDb(this),
+        )
+        handler.postDelayed(savePositionRunnable, SAVE_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,13 +96,27 @@ class AudioService : Service() {
                 val paths = intent.getStringArrayListExtra(EXTRA_PATHS) ?: arrayListOf()
                 val index = intent.getIntExtra(EXTRA_INDEX, 0)
                 if (paths.isNotEmpty()) {
+                    saveResumePosition()
                     _state.value = AudioState(
                         playlist = paths,
                         index = index.coerceIn(paths.indices),
                         // Changing track must not cancel a running sleep timer.
                         sleepTimerEndAtMillis = _state.value.sleepTimerEndAtMillis,
+                        repeatMode = PlayerStore.repeatMode(this),
+                        shuffle = PlayerStore.shuffle(this),
+                        // Background video keeps the video speed it was
+                        // playing at; audio uses the remembered audio speed.
+                        speed = intent.getFloatExtra(
+                            EXTRA_SPEED, PlayerStore.audioSpeed(this)
+                        ).coerceIn(0.25f, 3f),
+                        volumeBoostDb = PlayerStore.volumeBoostDb(this),
+                        isVideoBackground =
+                            intent.getBooleanExtra(EXTRA_IS_VIDEO, false),
                     )
-                    playCurrent()
+                    playCurrent(
+                        startPositionMs =
+                            intent.getIntExtra(EXTRA_START_POSITION_MS, 0)
+                    )
                 }
             }
             ACTION_TOGGLE -> toggle()
@@ -79,6 +127,41 @@ class AudioService : Service() {
             ACTION_SLEEP_TIMER -> setSleepTimer(
                 intent.getIntExtra(EXTRA_SLEEP_MINUTES, 0)
             )
+            ACTION_SET_REPEAT -> {
+                val mode = try {
+                    RepeatMode.valueOf(intent.getStringExtra(EXTRA_REPEAT) ?: "OFF")
+                } catch (e: Exception) {
+                    RepeatMode.OFF
+                }
+                PlayerStore.setRepeatMode(this, mode)
+                _state.value = _state.value.copy(repeatMode = mode)
+            }
+            ACTION_SET_SHUFFLE -> {
+                val on = intent.getBooleanExtra(EXTRA_SHUFFLE, false)
+                PlayerStore.setShuffle(this, on)
+                _state.value = _state.value.copy(shuffle = on)
+            }
+            ACTION_SET_SPEED -> {
+                val speed = intent.getFloatExtra(EXTRA_SPEED, 1f)
+                    .coerceIn(0.25f, 3f)
+                if (!_state.value.isVideoBackground) {
+                    PlayerStore.setAudioSpeed(this, speed)
+                }
+                _state.value = _state.value.copy(speed = speed)
+                applySpeed()
+            }
+            ACTION_SET_BOOST -> {
+                val db = intent.getIntExtra(EXTRA_BOOST_DB, 0).coerceIn(0, 12)
+                PlayerStore.setVolumeBoostDb(this, db)
+                _state.value = _state.value.copy(volumeBoostDb = db)
+                applyVolumeBoost()
+            }
+            ACTION_ENQUEUE -> {
+                val paths = intent.getStringArrayListExtra(EXTRA_PATHS)
+                    ?: arrayListOf()
+                val playNext = intent.getBooleanExtra(EXTRA_PLAY_NEXT, false)
+                enqueue(paths, playNext)
+            }
             ACTION_STOP -> stopPlayback()
         }
         return START_STICKY
@@ -86,6 +169,8 @@ class AudioService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(sleepTimerRunnable)
+        handler.removeCallbacks(savePositionRunnable)
+        saveResumePosition()
         releasePlayer()
         if (instance == this) instance = null
         super.onDestroy()
@@ -115,6 +200,7 @@ class AudioService : Service() {
     }
 
     private fun onSleepTimerExpired() {
+        saveResumePosition()
         try {
             if (player?.isPlaying == true) player?.pause()
         } catch (e: Exception) {
@@ -133,26 +219,40 @@ class AudioService : Service() {
 
     // -- Playback ------------------------------------------------------------
 
-    private fun playCurrent() {
+    private fun playCurrent(startPositionMs: Int = 0) {
         val path = _state.value.currentPath ?: return
+        PlayerStore.addRecent(this, path)
         releasePlayer()
         try {
             val mp = MediaPlayer()
             mp.setDataSource(path)
-            mp.setOnPreparedListener {
+            mp.setOnPreparedListener { prepared ->
                 _state.value = _state.value.copy(
                     isPlaying = true,
-                    durationMs = it.duration.coerceAtLeast(0),
+                    durationMs = prepared.duration.coerceAtLeast(0),
                     error = null,
                 )
-                it.start()
+                if (startPositionMs > 0) {
+                    try {
+                        prepared.seekTo(startPositionMs)
+                    } catch (e: Exception) {
+                        // Start from the beginning instead.
+                    }
+                }
+                applySpeed()
+                applyVolumeBoost()
+                prepared.start()
                 startForegroundWithNotification()
             }
-            mp.setOnCompletionListener { step(+1, auto = true) }
+            mp.setOnCompletionListener { onTrackCompleted() }
             mp.setOnErrorListener { _, _, _ ->
                 _state.value = _state.value.copy(
                     isPlaying = false,
-                    error = "This audio file could not be played",
+                    error = if (_state.value.isVideoBackground) {
+                        "This video could not be played in the background"
+                    } else {
+                        "This audio file could not be played"
+                    },
                 )
                 true
             }
@@ -163,21 +263,73 @@ class AudioService : Service() {
         } catch (e: Exception) {
             _state.value = _state.value.copy(
                 isPlaying = false,
-                error = "This audio file could not be played",
+                error = "This file could not be played",
             )
         }
+    }
+
+    private fun onTrackCompleted() {
+        val s = _state.value
+        val finishedPath = s.currentPath
+        if (finishedPath != null) PlayerStore.clearResume(this, finishedPath)
+        when {
+            s.repeatMode == RepeatMode.ONE -> {
+                // Restart the same track.
+                try {
+                    player?.seekTo(0)
+                    player?.start()
+                    _state.value = s.copy(isPlaying = true)
+                    startForegroundWithNotification()
+                } catch (e: Exception) {
+                    playCurrent()
+                }
+            }
+            s.shuffle && s.playlist.size > 1 -> {
+                _state.value = s.copy(index = randomOtherIndex(s))
+                playCurrent()
+            }
+            s.index + 1 in s.playlist.indices -> {
+                _state.value = s.copy(index = s.index + 1)
+                playCurrent()
+            }
+            s.repeatMode == RepeatMode.ALL && s.playlist.isNotEmpty() -> {
+                _state.value = s.copy(index = 0)
+                playCurrent()
+            }
+            else -> {
+                // Playlist finished: stay on the last track, keep notification.
+                _state.value = s.copy(isPlaying = false)
+                startForegroundWithNotification()
+            }
+        }
+    }
+
+    private fun randomOtherIndex(s: AudioState): Int {
+        if (s.playlist.size <= 1) return s.index.coerceAtLeast(0)
+        var next = s.index
+        while (next == s.index) {
+            next = Random.nextInt(s.playlist.size)
+        }
+        return next
     }
 
     private fun toggle() {
         val mp = player
         if (mp == null) {
-            if (_state.value.currentPath != null) playCurrent()
+            if (_state.value.currentPath != null) {
+                // Restart from the saved resume position if there is one.
+                val resume = _state.value.currentPath?.let {
+                    PlayerStore.resumeFor(this, it)?.positionMs ?: 0
+                } ?: 0
+                playCurrent(startPositionMs = resume)
+            }
             return
         }
         try {
             if (mp.isPlaying) {
                 mp.pause()
                 _state.value = _state.value.copy(isPlaying = false)
+                saveResumePosition()
             } else {
                 mp.start()
                 _state.value = _state.value.copy(isPlaying = true)
@@ -188,20 +340,50 @@ class AudioService : Service() {
         }
     }
 
-    private fun step(delta: Int, auto: Boolean = false) {
+    private fun step(delta: Int) {
         val s = _state.value
         if (s.playlist.isEmpty()) return
-        val next = s.index + delta
-        if (next !in s.playlist.indices) {
-            if (auto) {
-                // Playlist finished: pause on the last track, keep notification.
-                _state.value = s.copy(isPlaying = false)
-                startForegroundWithNotification()
-            }
+        saveResumePosition()
+        // Manual Next honours shuffle; Repeat One only affects auto-advance.
+        if (delta > 0 && s.shuffle && s.playlist.size > 1) {
+            _state.value = s.copy(index = randomOtherIndex(s))
+            playCurrent()
             return
+        }
+        var next = s.index + delta
+        if (next !in s.playlist.indices) {
+            if (s.repeatMode == RepeatMode.ALL && s.playlist.size > 1) {
+                next = if (delta > 0) 0 else s.playlist.lastIndex
+            } else {
+                return
+            }
         }
         _state.value = s.copy(index = next)
         playCurrent()
+    }
+
+    /**
+     * Insert queued files into the live playlist: right after the current
+     * track for Play Next, at the end for Add to Queue. With nothing
+     * loaded they go to the holding queue for the next player start.
+     */
+    private fun enqueue(paths: List<String>, playNext: Boolean) {
+        if (paths.isEmpty()) return
+        val s = _state.value
+        if (s.currentPath == null) {
+            paths.forEach { PlayerStore.enqueue(this, it, playNext) }
+            return
+        }
+        val cleaned = paths.filter { it != s.currentPath }
+        if (cleaned.isEmpty()) return
+        val newPlaylist = s.playlist.toMutableList()
+        if (playNext) {
+            newPlaylist.addAll((s.index + 1).coerceIn(0, newPlaylist.size), cleaned)
+        } else {
+            newPlaylist.addAll(cleaned)
+        }
+        _state.value = s.copy(playlist = newPlaylist)
+        startForegroundWithNotification()
     }
 
     private fun seekToClamped(ms: Int) {
@@ -226,15 +408,88 @@ class AudioService : Service() {
         seekToClamped(currentPositionMs() + deltaMs)
     }
 
+    private fun applySpeed() {
+        val mp = player ?: return
+        try {
+            val wasPlaying = mp.isPlaying
+            mp.playbackParams = mp.playbackParams.setSpeed(_state.value.speed)
+            // Setting a non-zero speed can un-pause some codecs.
+            if (!wasPlaying && _state.value.isPlaying.not()) {
+                try {
+                    mp.pause()
+                } catch (e: Exception) {
+                    // Ignore.
+                }
+            }
+        } catch (e: Exception) {
+            // Speed does not work on every codec; ignore.
+        }
+    }
+
+    /**
+     * Volume boost via the framework LoudnessEnhancer (gain in
+     * millibels). This is the user-approved boost only — no equalizer,
+     * no bass boost.
+     */
+    private fun applyVolumeBoost() {
+        val mp = player ?: return
+        try {
+            if (loudnessEnhancer == null) {
+                loudnessEnhancer = LoudnessEnhancer(mp.audioSessionId)
+            }
+            val db = _state.value.volumeBoostDb
+            loudnessEnhancer?.setTargetGain(db * 100)
+            loudnessEnhancer?.enabled = db > 0
+        } catch (e: Exception) {
+            // Some devices reject audio effects; playback continues plain.
+            try {
+                loudnessEnhancer?.release()
+            } catch (ignored: Exception) {
+                // Ignore.
+            }
+            loudnessEnhancer = null
+        }
+    }
+
+    private fun saveResumePosition() {
+        val s = _state.value
+        val path = s.currentPath ?: return
+        val mp = player ?: return
+        try {
+            PlayerStore.saveResume(
+                context = this,
+                path = path,
+                positionMs = mp.currentPosition,
+                durationMs = mp.duration.coerceAtLeast(0),
+                isVideo = s.isVideoBackground,
+            )
+        } catch (e: Exception) {
+            // Player in a bad state; nothing to save.
+        }
+    }
+
     private fun stopPlayback() {
+        saveResumePosition()
         cancelSleepTimer()
         releasePlayer()
-        _state.value = AudioState()
+        _state.value = AudioState(
+            repeatMode = PlayerStore.repeatMode(this),
+            shuffle = PlayerStore.shuffle(this),
+            speed = PlayerStore.audioSpeed(this),
+            volumeBoostDb = PlayerStore.volumeBoostDb(this),
+        )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun releasePlayer() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+        } catch (e: Exception) {
+            // Ignore.
+        }
+        loudnessEnhancer = null
         try {
             player?.stop()
         } catch (e: Exception) {
@@ -292,12 +547,17 @@ class AudioService : Service() {
         val sleepText = if (s.sleepTimerEndAtMillis != null) {
             " • Sleep timer on"
         } else ""
+        val modeText = if (s.isVideoBackground) {
+            "Video playing in background (audio only)"
+        } else if (s.isPlaying) {
+            "Playing"
+        } else {
+            "Paused"
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(s.currentName.ifEmpty { "SP File Manager" })
-            .setContentText(
-                (if (s.isPlaying) "Playing" else "Paused") + durationText + sleepText
-            )
+            .setContentText(modeText + durationText + sleepText)
             .setContentIntent(openIntent)
             .setOngoing(s.isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -343,6 +603,7 @@ class AudioService : Service() {
     companion object {
         private const val CHANNEL_ID = "sp_audio_player"
         private const val NOTIFICATION_ID = 1001
+        private const val SAVE_INTERVAL_MS = 5_000L
 
         const val ACTION_PLAY = "com.somdatt.spfilemanager.AUDIO_PLAY"
         const val ACTION_TOGGLE = "com.somdatt.spfilemanager.AUDIO_TOGGLE"
@@ -352,11 +613,23 @@ class AudioService : Service() {
         const val ACTION_SKIP = "com.somdatt.spfilemanager.AUDIO_SKIP"
         const val ACTION_SLEEP_TIMER = "com.somdatt.spfilemanager.AUDIO_SLEEP_TIMER"
         const val ACTION_STOP = "com.somdatt.spfilemanager.AUDIO_STOP"
+        const val ACTION_SET_REPEAT = "com.somdatt.spfilemanager.AUDIO_SET_REPEAT"
+        const val ACTION_SET_SHUFFLE = "com.somdatt.spfilemanager.AUDIO_SET_SHUFFLE"
+        const val ACTION_SET_SPEED = "com.somdatt.spfilemanager.AUDIO_SET_SPEED"
+        const val ACTION_SET_BOOST = "com.somdatt.spfilemanager.AUDIO_SET_BOOST"
+        const val ACTION_ENQUEUE = "com.somdatt.spfilemanager.AUDIO_ENQUEUE"
         private const val EXTRA_PATHS = "paths"
         private const val EXTRA_INDEX = "index"
         private const val EXTRA_SEEK_MS = "seek_ms"
         private const val EXTRA_SKIP_MS = "skip_ms"
         private const val EXTRA_SLEEP_MINUTES = "sleep_minutes"
+        private const val EXTRA_REPEAT = "repeat"
+        private const val EXTRA_SHUFFLE = "shuffle"
+        private const val EXTRA_SPEED = "speed"
+        private const val EXTRA_BOOST_DB = "boost_db"
+        private const val EXTRA_PLAY_NEXT = "play_next"
+        private const val EXTRA_START_POSITION_MS = "start_position_ms"
+        private const val EXTRA_IS_VIDEO = "is_video"
 
         private val _state = MutableStateFlow(AudioState())
         val state: StateFlow<AudioState> = _state
@@ -366,11 +639,26 @@ class AudioService : Service() {
 
         fun positionMs(): Int = instance?.currentPositionMs() ?: 0
 
-        fun play(context: Context, files: List<File>, index: Int) {
+        /** True while the service holds a loaded track (playing or paused). */
+        fun isLoaded(): Boolean = instance != null && _state.value.currentPath != null
+
+        fun play(
+            context: Context,
+            files: List<File>,
+            index: Int,
+            startPositionMs: Int = 0,
+            isVideoBackground: Boolean = false,
+            speed: Float? = null,
+        ) {
             val intent = Intent(context, AudioService::class.java).apply {
                 action = ACTION_PLAY
-                putStringArrayListExtra(EXTRA_PATHS, ArrayList(files.map { it.absolutePath }))
+                putStringArrayListExtra(
+                    EXTRA_PATHS, ArrayList(files.map { it.absolutePath })
+                )
                 putExtra(EXTRA_INDEX, index)
+                putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+                putExtra(EXTRA_IS_VIDEO, isVideoBackground)
+                if (speed != null) putExtra(EXTRA_SPEED, speed)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -384,6 +672,88 @@ class AudioService : Service() {
             } catch (e: Exception) {
                 ContextCompat.startForegroundService(context, intent)
             }
+        }
+
+        private fun sendWithExtras(context: Context, intent: Intent) {
+            if (instance == null) return
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                // Service not running; the value is already in PlayerStore
+                // where the next start will read it.
+            }
+        }
+
+        fun setRepeatMode(context: Context, mode: RepeatMode) {
+            // Persist first so it applies even if the service is not running.
+            PlayerStore.setRepeatMode(context, mode)
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_SET_REPEAT
+                    putExtra(EXTRA_REPEAT, mode.name)
+                }
+            )
+        }
+
+        fun setShuffle(context: Context, on: Boolean) {
+            PlayerStore.setShuffle(context, on)
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_SET_SHUFFLE
+                    putExtra(EXTRA_SHUFFLE, on)
+                }
+            )
+        }
+
+        fun setSpeed(context: Context, speed: Float) {
+            if (!_state.value.isVideoBackground) {
+                PlayerStore.setAudioSpeed(context, speed)
+            }
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_SET_SPEED
+                    putExtra(EXTRA_SPEED, speed)
+                }
+            )
+        }
+
+        fun setVolumeBoostDb(context: Context, db: Int) {
+            PlayerStore.setVolumeBoostDb(context, db)
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_SET_BOOST
+                    putExtra(EXTRA_BOOST_DB, db)
+                }
+            )
+        }
+
+        /**
+         * Queue files into the live playlist. Callers check [isLoaded]
+         * and kind first; with nothing loaded the service falls back to
+         * the persisted holding queue.
+         */
+        fun enqueue(context: Context, files: List<File>, playNext: Boolean) {
+            if (files.isEmpty()) return
+            if (instance == null) {
+                files.forEach {
+                    PlayerStore.enqueue(context, it.absolutePath, playNext)
+                }
+                return
+            }
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_ENQUEUE
+                    putStringArrayListExtra(
+                        EXTRA_PATHS, ArrayList(files.map { it.absolutePath })
+                    )
+                    putExtra(EXTRA_PLAY_NEXT, playNext)
+                }
+            )
         }
 
         fun seek(context: Context, ms: Int) {

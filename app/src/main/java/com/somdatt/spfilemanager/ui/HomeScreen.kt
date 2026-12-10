@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -42,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,11 +51,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.somdatt.spfilemanager.data.CategoryKind
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.CategorySummary
+import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.VolumeInfo
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,8 +75,23 @@ fun HomeScreen(
     onOpenVolume: (File) -> Unit,
     onOpenCategory: (CategoryKind) -> Unit,
     onOpenCleaner: () -> Unit,
+    onOpenPlayerLibrary: () -> Unit,
 ) {
+    val context = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
+
+    // Category counts/sizes: one cached MediaStore pass on IO, started
+    // after the first frame so launch never waits on it. Tiles show a
+    // blank line until the numbers arrive.
+    val summaries by produceState<List<CategorySummary>>(
+        initialValue = emptyList()
+    ) {
+        delay(250)
+        value = withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()
+            Scanner.categorySummaries(context) { job.isActive }
+        }
+    }
 
     Scaffold(
         // Consume system-bar insets so content never sits under the
@@ -125,13 +150,60 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     rowTiles.forEach { (kind, icon, label) ->
+                        val summary = summaries.firstOrNull { it.kind == kind }
                         CategoryTile(
                             icon = icon,
                             label = label,
+                            subtitle = if (summary != null &&
+                                summary.count > 0
+                            ) {
+                                "${summary.count} • " +
+                                    Format.size(summary.totalBytes)
+                            } else {
+                                null
+                            },
                             modifier = Modifier.weight(1f),
                         ) { onOpenCategory(kind) }
                     }
                     if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+
+            // SP Player entry: Continue / Favorites / Playlists / Recent
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenPlayerLibrary() },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.PlayCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Spacer(Modifier.size(16.dp))
+                    Column {
+                        Text(
+                            "SP Player",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme
+                                .onSecondaryContainer,
+                        )
+                        Text(
+                            "Continue watching/listening, Favorites, " +
+                                "Playlists and Recently Played",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSecondaryContainer,
+                        )
+                    }
                 }
             }
 
@@ -181,7 +253,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.1",
+                    "SP File Manager v1.0.2",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -190,20 +262,30 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.1:\n\n" +
-                            "• Much faster, smoother folder opening — only the " +
-                            "folder you open is scanned, sub-folders load when " +
-                            "you open them\n" +
-                            "• Fixed buttons hiding behind the Android " +
-                            "navigation bar\n" +
-                            "• Video & audio: 10-second skip back / forward\n" +
-                            "• Music sleep timer\n" +
-                            "• Video player lock (no accidental touches)\n" +
-                            "• Copy / Move / Delete now show a progress bar " +
-                            "with count and percent\n" +
-                            "• Better PDF and text viewers\n" +
-                            "• App language is now English, with one consistent " +
-                            "text style everywhere\n\n" +
+                        "What's New in v1.0.2 — SP Player:\n\n" +
+                            "• Resume playback + Continue Watching/" +
+                            "Listening (Home → SP Player)\n" +
+                            "• Video playlist: next/previous, auto-play " +
+                            "next, Play Next / Add to Queue\n" +
+                            "• Repeat (Off/All/One) and Shuffle for " +
+                            "video and audio\n" +
+                            "• Aspect ratio Fit/Fill/Stretch/16:9/4:3 " +
+                            "and pinch zoom\n" +
+                            "• Picture-in-picture video\n" +
+                            "• Background play: video audio keeps playing " +
+                            "with the screen off\n" +
+                            "• Press-and-hold for 2x speed, fine speed " +
+                            "0.25x–3x\n" +
+                            "• Audio speed, volume boost, .lrc lyrics, " +
+                            "Favorites, Recently Played, playlists\n" +
+                            "• Player settings: seek step 5/10/15/30s, " +
+                            "orientation lock, remembered brightness/" +
+                            "speed\n" +
+                            "• Video info: resolution, codec, FPS, " +
+                            "bitrate, audio channels\n" +
+                            "• Faster app launch, smarter calculations " +
+                            "and scan rules (lazy folder scan, cached " +
+                            "counts/sizes, partial-result notes)\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -289,7 +371,9 @@ private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
                             "${Format.size(volume.freeBytes)} free / " +
                                 "${Format.size(volume.totalBytes)} total"
                         } else {
-                            volume.root.absolutePath
+                            // Placeholder while storage is calculated
+                            // off the UI thread after launch.
+                            "Calculating storage…"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -321,6 +405,7 @@ private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
 private fun CategoryTile(
     icon: ImageVector,
     label: String,
+    subtitle: String?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -341,6 +426,12 @@ private fun CategoryTile(
                 tint = MaterialTheme.colorScheme.primary,
             )
             Text(label, style = MaterialTheme.typography.titleSmall)
+            // Fixed-height line so tiles do not jump when counts arrive.
+            Text(
+                subtitle ?: " ",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

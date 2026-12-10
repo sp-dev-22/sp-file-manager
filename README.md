@@ -5,29 +5,39 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.1 (versionCode 2) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.2 (versionCode 3) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
 
-## What's new in v1.0.1
+## What's new in v1.0.2 — SP Player
 
-- **Much faster folder browsing** — opening a folder reads only its direct
-  children (subfolders are scanned only when you open them); file rows use
-  cached metadata, and categories come from MediaStore for every kind.
-- **Player controls fixed** — video/audio controls no longer hide under
-  the Android navigation bar.
-- **10-second skip** — double-tap left/right on video, plus
-  Replay 10 / Forward 10 buttons in both players.
-- **Audio sleep timer** — Off / 5 / 10 / 15 / 30 / 45 / 60 minutes with a
-  visible countdown; works in the background.
-- **Video lock** — lock playback so taps, gestures and the back button
-  don't interrupt it.
-- **Better PDF viewer** — page slider, zoom in/out buttons, sharper
-  rendering (re-renders at higher resolution when zoomed), fit-to-width.
-- **Better text viewer** — find in file with match highlighting and
-  next/previous, word-wrap toggle, line-numbers toggle.
-- **Progress for Copy / Move / Delete** — a progress bar with counts like
-  "Moving… 9/10 | 90%" and the current file name.
-- **English UI** throughout, with one global typography system.
+- **Resume + Continue** — video/audio positions are saved per file;
+  reopening resumes where you stopped (with a Start-over chip), and
+  Home → **SP Player** lists Continue Watching/Listening.
+- **Video playlist** — same-folder next/previous, auto-play next, and
+  **Play Next / Add to Queue** from the file list (queued files join the
+  live playlist, or wait and play after the next video/song you open).
+- **Repeat (Off/All/One) + Shuffle** in both players.
+- **Aspect ratio** Fit / Fill-Crop / Stretch / 16:9 / 4:3 + pinch zoom.
+- **Picture-in-picture** — PiP button, or press Home while a video plays.
+- **Background play (audio only)** — a video's audio keeps playing with
+  the screen off via the same foreground service + notification as
+  audio; reopening the video takes playback back at the same position.
+- **Speed** — press-and-hold for temporary 2x; fine speed 0.25x–3x.
+- **Audio** — playback speed, volume boost (0 to +12 dB; no equalizer /
+  bass boost), synced `.lrc` sidecar lyrics, Favorites, Recently
+  Played, and custom playlists (create/add/remove/play).
+- **Player settings** — double-tap seek step 5/10/15/30s, orientation
+  lock (landscape), remembered brightness and speed.
+- **Video info** — resolution, codec, FPS, bitrate, audio channels,
+  sample rate, duration, size and path.
+- **Faster launch + smarter calculation/scan rules** — first frame does
+  not wait on storage/category work (async + cached), one-stat metadata,
+  single-pass category counts/sizes and folder stats (on demand,
+  cached), lazy level-only folder scan, aggregation scans skip
+  Android/data + Android/obb, hidden dot-folders and `.nomedia` media,
+  symlink-loop guard, depth/visited/result caps with honest
+  "partial results" notes, and scans that actually cancel when you
+  leave the screen. Normal browsing is never filtered.
 
 ## Features
 
@@ -44,13 +54,15 @@ uses Android's built-in APIs.
   copy/move/delete.
 - **Image Viewer** — pinch zoom + pan, double-tap zoom, swipe to
   next/previous photo, details (dimensions/size/date).
-- **Video Player** — framework VideoView/MediaPlayer, play/pause, seek bar,
-  10s skip (buttons + double-tap), fullscreen, speed control (0.5x–2x),
-  left swipe = brightness, right swipe = volume, lock mode.
-  Formats like MKV depend on the phone's codecs (Media3 may come later).
-- **Audio Player** — MediaPlayer, play/pause, seek, 10s skip,
-  next/previous, playlist, sleep timer, **background play** with a
-  foreground service + notification controls.
+- **SP Player (video)** — framework TextureView/MediaPlayer (no Media3),
+  resume, playlist + queue, repeat/shuffle, aspect ratio + pinch zoom,
+  PiP, background audio-only play, press-and-hold 2x, 0.25x–3x speed,
+  configurable seek step, brightness/volume gestures, lock mode,
+  video info. Formats like MKV depend on the phone's codecs.
+- **SP Player (audio)** — MediaPlayer, resume, playlist + queue,
+  repeat/shuffle, speed, volume boost, `.lrc` lyrics, Favorites,
+  Recently Played, custom playlists, sleep timer, **background play**
+  with a foreground service + notification controls.
 - **PDF Viewer** — framework PdfRenderer, page swipe, page slider,
   pinch zoom + zoom buttons, page number, go-to-page.
 - **Text Viewer/Editor** — open .txt and common text files, find in file,
@@ -81,41 +93,41 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.1.apk` release (tag `v1.0.1`) + rolling
+`sp-file-manager-v1.0.2.apk` release (tag `v1.0.2`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
 (compileSdk 37.2, targetSdk 37, Java 11).
 
-## Phone-test checklist (v1.0.1)
+## Phone-test checklist (v1.0.2)
 
-1. Open a folder with many subfolders — the list appears quickly; opening
-   a subfolder loads only that folder. Scrolling stays smooth.
-2. Open each category (Images, Videos, Audio, Documents, Downloads, APK,
-   Large Files) — lists load fast and look right.
-3. Copy several files (include one large video) and paste elsewhere —
-   progress shows "Copying… n/total | %" and reaches 100% at the end.
-   Repeat with Move and with multi-Delete ("Deleting…").
-4. Play a video — all controls (play, seek, skip, lock, fullscreen) are
-   fully visible above the navigation bar, portrait and landscape.
-5. Video: double-tap left/right = -10s/+10s with indicator; Replay 10 /
-   Forward 10 buttons work; lock the video — taps and back do nothing —
-   then unlock with the lock icon.
-6. Play audio — controls above the navigation bar; -10s/+10s buttons;
-   set a 5-minute sleep timer, leave the app, playback pauses when the
-   countdown ends; cancel/change the timer and see the countdown.
-7. Open a PDF — page slider jumps pages, zoom buttons and pinch zoom are
-   sharp, fit-to-width at 100%, go-to-page works.
-8. Open a text file — search a word, next/previous jumps between
-   highlighted matches; wrap and line-number toggles work; edit + save.
-9. Cleaner: delete from each tab — progress dialog shows counts/percent;
-   duplicates still always keep one copy.
-10. Check the whole UI is in English and text sizes look consistent.
+1. Launch speed: app opens to Home immediately; storage numbers and
+   category counts appear a moment later without freezing.
+2. Play a video halfway, go back, reopen it — it resumes with a
+   Start-over chip; Home → SP Player shows it in Continue with progress.
+3. Video next/previous + auto-play next; from a folder, Play Next /
+   Add to Queue a video, then open another video — queued one plays after.
+4. Repeat One/All and Shuffle in video and audio; aspect ratios +
+   pinch zoom; PiP button and Home-button PiP; controls hidden in PiP.
+5. Background play: start it, turn screen off — audio continues with
+   notification controls; reopen the video — picture continues at the
+   same position.
+6. Press-and-hold video = 2x until release; speed dialog 0.25x–3x;
+   seek step setting 5/15/30s changes double-tap + buttons; orientation
+   lock keeps landscape; brightness/speed remembered after reopening.
+7. Audio: speed, volume boost, `.lrc` lyrics highlight + tap-to-seek,
+   Favorite heart, add to playlist, play playlist from SP Player.
+8. Video info dialog shows resolution/codec/FPS/bitrate/channels.
+9. Folder Details shows items/files/folders/total size; a huge
+   category/search shows a "partial results" note instead of hanging;
+   leaving Cleaner mid-scan stops the scan.
+10. Regression: folder opening still lazy/fast, controls above the
+    navigation bar, sleep timer, video lock, Copy/Move/Delete progress.
 
 ## Planned for v1.1
 
 ZIP create/extract, Recycle Bin, **Hide Files** (dot-files hidden +
-fingerprint-protected hidden vault), Recent/Favorites, dual-pane.
+fingerprint-protected hidden vault), dual-pane.
 
 ## License
 

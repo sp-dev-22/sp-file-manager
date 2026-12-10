@@ -90,12 +90,18 @@ import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.FolderStats
 import com.somdatt.spfilemanager.data.OpProgress
+import com.somdatt.spfilemanager.data.PlayerStore
+import com.somdatt.spfilemanager.data.ScanOutcome
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Thumbnails
+import com.somdatt.spfilemanager.service.AudioService
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,7 +116,7 @@ fun FileListScreen(
     title: String,
     browseDir: File?,
     breadcrumb: List<File>,
-    loadFiles: suspend () -> List<FileEntry>,
+    loadFiles: suspend (Boolean) -> ScanOutcome<FileEntry>,
     clipboard: ClipboardState?,
     onClipboardChange: (ClipboardState?) -> Unit,
     onOpenDir: (File) -> Unit,
@@ -126,6 +132,7 @@ fun FileListScreen(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var entries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var partialResults by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
@@ -135,7 +142,9 @@ fun FileListScreen(
     var searchActive by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<FileEntry>?>(null) }
+    var searchPartial by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
+    var playlistTarget by remember { mutableStateOf<FileEntry?>(null) }
 
     var sortField by remember { mutableStateOf(SortField.NAME) }
     var ascending by remember { mutableStateOf(true) }
@@ -148,9 +157,16 @@ fun FileListScreen(
     var progress by remember { mutableStateOf<OpProgress?>(null) }
     var progressActive by remember { mutableStateOf(false) }
 
+    // Keyed on refresh/browse/title only: recomposition never restarts
+    // the scan, and leaving the screen cancels it (loadFiles receives
+    // a shouldContinue tied to this coroutine).
     LaunchedEffect(refreshKey, browseDir?.absolutePath, title) {
         loading = true
-        entries = withContext(Dispatchers.IO) { loadFiles() }
+        val outcome = withContext(Dispatchers.IO) {
+            loadFiles(refreshKey > 0)
+        }
+        entries = outcome.items
+        partialResults = outcome.partial
         loading = false
     }
 
@@ -163,14 +179,21 @@ fun FileListScreen(
         delay(300)
         searching = true
         val q = query
-        searchResults = withContext(Dispatchers.IO) {
+        val outcome = withContext(Dispatchers.IO) {
             if (browseDir != null) {
-                Scanner.search(browseDir, q)
+                val job = currentCoroutineContext()
+                Scanner.searchOutcome(browseDir, q) { job.isActive }
             } else {
                 val needle = q.lowercase(Locale.ROOT)
-                entries.filter { it.name.lowercase(Locale.ROOT).contains(needle) }
+                ScanOutcome(
+                    entries.filter {
+                        it.name.lowercase(Locale.ROOT).contains(needle)
+                    }
+                )
             }
         }
+        searchResults = outcome.items
+        searchPartial = outcome.partial
         searching = false
     }
 
@@ -205,6 +228,7 @@ fun FileListScreen(
         scope.launch {
             val message = withContext(Dispatchers.IO) { block() }
             busy = false
+            Scanner.invalidateCaches()
             after()
             refreshKey++
             snackbar.showSnackbar(message)
@@ -237,6 +261,7 @@ fun FileListScreen(
             progressActive = false
             progress = null
             busy = false
+            Scanner.invalidateCaches()
             after()
             refreshKey++
             snackbar.showSnackbar(message)
@@ -254,6 +279,32 @@ fun FileListScreen(
                 .map { it.file }
             onOpenFile(entry.file, siblings)
         }
+    }
+
+    /**
+     * Play Next / Add to Queue for audio/video. If the matching player
+     * is already loaded in the background service, the file joins its
+     * live playlist; otherwise it waits in the holding queue and the
+     * next player of that kind picks it up after the starting file.
+     */
+    fun queueFile(entry: FileEntry, playNext: Boolean) {
+        val serviceState = AudioService.state.value
+        val currentKind = serviceState.currentPath?.let {
+            FileTypes.kindFromName(File(it).name)
+        }
+        val message = if (AudioService.isLoaded() && currentKind == entry.kind) {
+            AudioService.enqueue(context, listOf(entry.file), playNext)
+            if (playNext) "Will play next" else "Added to queue"
+        } else {
+            PlayerStore.enqueue(context, entry.path, playNext)
+            if (playNext) {
+                "Queued — will play after the next " +
+                    if (entry.kind == FileKind.VIDEO) "video" else "song"
+            } else {
+                "Added to queue"
+            }
+        }
+        scope.launch { snackbar.showSnackbar(message) }
     }
 
     Scaffold(
@@ -411,6 +462,21 @@ fun FileListScreen(
                 BreadcrumbRow(breadcrumb, onBreadcrumb)
             }
 
+            if ((partialResults && searchResults == null) ||
+                (searchPartial && searchResults != null)
+            ) {
+                Text(
+                    "Showing partial results — this is very large, " +
+                        "so only the first matches are listed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+
             when {
                 loading || searching -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -517,6 +583,27 @@ fun FileListScreen(
                                         RowAction.RENAME -> renameTarget = entry
                                         RowAction.DELETE -> deleteTargets = listOf(entry)
                                         RowAction.DETAILS -> detailsTarget = entry
+                                        RowAction.PLAY_NEXT ->
+                                            queueFile(entry, playNext = true)
+                                        RowAction.ADD_QUEUE ->
+                                            queueFile(entry, playNext = false)
+                                        RowAction.ADD_PLAYLIST ->
+                                            playlistTarget = entry
+                                        RowAction.FAVORITE -> {
+                                            val nowFavorite =
+                                                PlayerStore.toggleFavorite(
+                                                    context, entry.path
+                                                )
+                                            scope.launch {
+                                                snackbar.showSnackbar(
+                                                    if (nowFavorite) {
+                                                        "Added to Favorites"
+                                                    } else {
+                                                        "Removed from Favorites"
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 },
                             )
@@ -645,6 +732,17 @@ fun FileListScreen(
 
     detailsTarget?.let { target ->
         DetailsDialog(target) { detailsTarget = null }
+    }
+
+    playlistTarget?.let { target ->
+        PlaylistPickerDialog(
+            path = target.path,
+            onDone = { message ->
+                playlistTarget = null
+                scope.launch { snackbar.showSnackbar(message) }
+            },
+            onDismiss = { playlistTarget = null },
+        )
     }
 }
 
@@ -881,7 +979,10 @@ private fun PasteBar(
 // Rows
 // ---------------------------------------------------------------------------
 
-private enum class RowAction { OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS }
+private enum class RowAction {
+    OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS,
+    PLAY_NEXT, ADD_QUEUE, ADD_PLAYLIST, FAVORITE,
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -942,15 +1043,23 @@ private fun FileRow(
                     Icon(Icons.Filled.MoreVert, contentDescription = "Options")
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val items = listOf(
-                        RowAction.OPEN to "Open",
-                        RowAction.SHARE to "Share",
-                        RowAction.COPY to "Copy",
-                        RowAction.MOVE to "Move",
-                        RowAction.RENAME to "Rename",
-                        RowAction.DETAILS to "Details",
-                        RowAction.DELETE to "Delete",
-                    )
+                    val isMedia = entry.kind == FileKind.VIDEO ||
+                        entry.kind == FileKind.AUDIO
+                    val items = buildList {
+                        add(RowAction.OPEN to "Open")
+                        if (isMedia) {
+                            add(RowAction.PLAY_NEXT to "Play Next")
+                            add(RowAction.ADD_QUEUE to "Add to Queue")
+                            add(RowAction.ADD_PLAYLIST to "Add to Playlist")
+                            add(RowAction.FAVORITE to "Add / remove Favorite")
+                        }
+                        add(RowAction.SHARE to "Share")
+                        add(RowAction.COPY to "Copy")
+                        add(RowAction.MOVE to "Move")
+                        add(RowAction.RENAME to "Rename")
+                        add(RowAction.DETAILS to "Details")
+                        add(RowAction.DELETE to "Delete")
+                    }
                     items.forEach { (action, label) ->
                         if (action == RowAction.SHARE && entry.isDirectory) return@forEach
                         DropdownMenuItem(
@@ -1089,9 +1198,12 @@ private fun NameDialog(
 private fun DetailsDialog(entry: FileEntry, onDismiss: () -> Unit) {
     // On-demand, on IO only: folder item count and image dimensions are
     // never computed while rendering list rows.
-    val itemCount by produceState<Int?>(initialValue = null, entry.path) {
+    // Folder totals: one on-demand walk (cached), never per-row.
+    val folderStats by produceState<FolderStats?>(
+        initialValue = null, entry.path
+    ) {
         value = if (entry.isDirectory) {
-            withContext(Dispatchers.IO) { Scanner.childCount(entry.file) }
+            withContext(Dispatchers.IO) { Scanner.folderStats(entry.file) }
         } else null
     }
     val dimensions by produceState<String?>(initialValue = null, entry.path) {
@@ -1107,7 +1219,23 @@ private fun DetailsDialog(entry: FileEntry, onDismiss: () -> Unit) {
                 DetailLine("Name", entry.name)
                 DetailLine("Path", entry.path)
                 if (entry.isDirectory) {
-                    DetailLine("Items", itemCount?.toString() ?: "Counting…")
+                    val stats = folderStats
+                    if (stats == null) {
+                        DetailLine("Items", "Counting…")
+                    } else {
+                        DetailLine(
+                            "Items",
+                            "${stats.fileCount + stats.folderCount}" +
+                                if (stats.partial) " (partial count)" else ""
+                        )
+                        DetailLine("Files", stats.fileCount.toString())
+                        DetailLine("Folders", stats.folderCount.toString())
+                        DetailLine(
+                            "Total size",
+                            Format.size(stats.totalBytes) +
+                                if (stats.partial) " (partial)" else ""
+                        )
+                    }
                 } else {
                     DetailLine("Size", Format.size(entry.size))
                 }

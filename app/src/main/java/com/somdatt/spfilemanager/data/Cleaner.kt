@@ -26,12 +26,82 @@ object Cleaner {
 
     /**
      * Topmost folders whose whole subtree contains no file at all.
-     * (If a/b/c are all empty, only "a" is listed — deleting it removes the
-     * chain in one go.) The storage root itself is never listed.
+     * (If a/b/c are all empty, only "a" is listed — deleting it removes
+     * the chain in one go.) The storage root itself and the Android tree
+     * are never listed.
+     *
+     * Single-pass: one DFS computes every subtree's stats exactly once
+     * (the old code re-walked subtrees at every level). Hidden and
+     * protected subtrees are not entered and count as content, so a
+     * folder holding only hidden files is never offered for deletion.
+     * Symlink loops are entered once; caps/cancellation report partial.
      */
-    fun scanEmptyFolders(roots: List<File>, onProgress: ((Int) -> Unit)? = null): List<EmptyFolder> {
-        val result = mutableListOf<EmptyFolder>()
+    fun scanEmptyFoldersOutcome(
+        roots: List<File>,
+        shouldContinue: () -> Boolean = { true },
+        onProgress: ((Int) -> Unit)? = null,
+    ): ScanOutcome<EmptyFolder> {
+        val emptyDirs = mutableListOf<EmptyFolder>()
+        val seenDirs = HashSet<String>()
         var visited = 0
+        var partial = false
+
+        // Returns (fileCount, folderCount) for dir's subtree, dir included
+        // in folderCount. Collects every empty dir; topmost filtering
+        // happens once at the end.
+        fun process(dir: File, depth: Int): Pair<Int, Int> {
+            if (partial) return 1 to 1 // pretend content: stop offering
+            val canonical = try {
+                dir.canonicalPath
+            } catch (e: Exception) {
+                dir.absolutePath
+            }
+            if (!seenDirs.add(canonical)) return 1 to 1 // symlink loop
+            val children = try {
+                dir.listFiles()
+            } catch (e: Exception) {
+                null
+            } ?: return 1 to 1 // unreadable: treat as not empty
+            var files = 0
+            var folders = 1
+            for (child in children) {
+                visited++
+                if (visited > Scanner.MAX_SCAN_VISITED) {
+                    partial = true
+                    return 1 to folders
+                }
+                if (visited % 256 == 0 && !shouldContinue()) {
+                    partial = true
+                    return 1 to folders
+                }
+                if (onProgress != null && visited % 500 == 0) {
+                    onProgress(visited)
+                }
+                val entry = FileEntry.fromFile(child)
+                if (!entry.isDirectory) {
+                    files++
+                    continue
+                }
+                if (Scanner.isProtectedDir(child) ||
+                    child.name.startsWith(".") ||
+                    depth >= 32
+                ) {
+                    // Not entered; counts as content so the parent is
+                    // never listed as empty.
+                    files++
+                    folders++
+                    continue
+                }
+                val (subFiles, subFolders) = process(child, depth + 1)
+                files += subFiles
+                folders += subFolders
+            }
+            if (files == 0) {
+                emptyDirs.add(EmptyFolder(dir, folders - 1))
+            }
+            return files to folders
+        }
+
         for (root in roots) {
             if (!root.isDirectory) continue
             val children = try {
@@ -40,111 +110,79 @@ object Cleaner {
                 null
             } ?: continue
             for (child in children) {
-                if (!child.isDirectory) continue
+                if (partial) break
+                val entry = FileEntry.fromFile(child)
+                if (!entry.isDirectory) continue
                 if (Scanner.isProtectedDir(child)) continue
-                if (child.name == "Android") continue // never offer the Android tree
+                if (child.name == "Android") continue // never the Android tree
                 if (child.name.startsWith(".")) continue
-                visited++
-                if (onProgress != null && visited % 100 == 0) onProgress(visited)
-                val stats = subtreeStats(child)
-                if (stats.fileCount == 0) {
-                    result.add(EmptyFolder(child, stats.folderCount - 1))
-                } else {
-                    collectEmpty(child, result, onProgress)
+                process(child, 1)
+            }
+        }
+        // Keep only topmost empty folders (no empty ancestor in the list).
+        val emptyPaths = emptyDirs.mapTo(HashSet()) { it.dir.absolutePath }
+        val topmost = emptyDirs.filter { candidate ->
+            var parent = candidate.dir.parentFile
+            var hasEmptyAncestor = false
+            while (parent != null) {
+                if (parent.absolutePath in emptyPaths) {
+                    hasEmptyAncestor = true
+                    break
                 }
+                parent = parent.parentFile
             }
+            !hasEmptyAncestor
         }
-        return result.sortedBy { it.dir.absolutePath.lowercase() }
+        return ScanOutcome(
+            topmost.sortedBy { it.dir.absolutePath.lowercase() },
+            partial = partial,
+            visited = visited,
+        )
     }
 
-    private data class SubtreeStats(val fileCount: Int, val folderCount: Int)
-
-    private fun subtreeStats(dir: File): SubtreeStats {
-        var files = 0
-        var folders = 1
-        val stack = ArrayDeque<File>()
-        stack.addLast(dir)
-        var guard = 0
-        while (stack.isNotEmpty()) {
-            if (++guard > Scanner.MAX_SCAN_VISITED) break
-            val current = stack.removeLast()
-            val children = try {
-                current.listFiles()
-            } catch (e: Exception) {
-                null
-            } ?: continue
-            for (child in children) {
-                if (child.isDirectory) {
-                    if (Scanner.isProtectedDir(child)) {
-                        files++ // protected content counts as "not empty"
-                        continue
-                    }
-                    folders++
-                    stack.addLast(child)
-                } else {
-                    files++
-                }
-            }
-        }
-        return SubtreeStats(files, folders)
-    }
-
-    private fun collectEmpty(
-        dir: File,
-        result: MutableList<EmptyFolder>,
-        onProgress: ((Int) -> Unit)?,
-    ) {
-        val children = try {
-            dir.listFiles()
-        } catch (e: Exception) {
-            null
-        } ?: return
-        for (child in children) {
-            if (!child.isDirectory) continue
-            if (Scanner.isProtectedDir(child)) continue
-            if (child.name.startsWith(".")) continue
-            val stats = subtreeStats(child)
-            if (stats.fileCount == 0) {
-                result.add(EmptyFolder(child, stats.folderCount - 1))
-            } else {
-                collectEmpty(child, result, onProgress)
-            }
-        }
-    }
+    fun scanEmptyFolders(
+        roots: List<File>,
+        onProgress: ((Int) -> Unit)? = null,
+    ): List<EmptyFolder> = scanEmptyFoldersOutcome(roots, onProgress = onProgress).items
 
     // -- Duplicates ----------------------------------------------------------
 
     /**
      * Group by exact size first, then SHA-256 hash only the same-size
-     * candidates (fast + low RAM). Zero-byte files are ignored.
+     * candidates (fast + low RAM). Zero-byte files are ignored. Sizes
+     * come from the walk entries — no second stat pass. Cancellable;
+     * caps/cancellation report partial.
      */
-    fun scanDuplicates(
+    fun scanDuplicatesOutcome(
         roots: List<File>,
+        shouldContinue: () -> Boolean = { true },
         onProgress: ((Int) -> Unit)? = null,
-    ): List<DuplicateGroup> {
-        // Cache each size during the walk so grouping never stats again.
-        val sizes = HashMap<String, Long>()
-        val all = Scanner.walkFiles(
+    ): ScanOutcome<DuplicateGroup> {
+        val walked = Scanner.walkEntries(
             roots,
             limit = Scanner.MAX_SCAN_VISITED,
+            shouldContinue = shouldContinue,
             onProgress = onProgress,
-        ) { file ->
-            val length = file.length()
-            if (length > 0) {
-                sizes[file.absolutePath] = length
-                true
-            } else false
-        }
+        ) { entry -> entry.size > 0 }
+        var partial = walked.partial
 
-        val bySize = all.groupBy { sizes[it.absolutePath] ?: 0L }
+        val bySize = walked.items.groupBy { it.size }
             .filterValues { it.size > 1 }
         val groups = mutableListOf<DuplicateGroup>()
         var hashed = 0
         for ((size, sameSize) in bySize) {
+            if (!shouldContinue()) {
+                partial = true
+                break
+            }
             val byHash = mutableMapOf<String, MutableList<File>>()
-            for (file in sameSize) {
-                val hash = sha256(file) ?: continue
-                byHash.getOrPut(hash) { mutableListOf() }.add(file)
+            for (entry in sameSize) {
+                if (!shouldContinue()) {
+                    partial = true
+                    break
+                }
+                val hash = sha256(entry.file) ?: continue
+                byHash.getOrPut(hash) { mutableListOf() }.add(entry.file)
                 hashed++
                 if (onProgress != null && hashed % 50 == 0) onProgress(hashed)
             }
@@ -160,8 +198,18 @@ object Cleaner {
                 }
             }
         }
-        return groups.sortedByDescending { it.wastedBytes }
+        return ScanOutcome(
+            groups.sortedByDescending { it.wastedBytes },
+            partial = partial,
+            visited = walked.visited,
+        )
     }
+
+    fun scanDuplicates(
+        roots: List<File>,
+        onProgress: ((Int) -> Unit)? = null,
+    ): List<DuplicateGroup> =
+        scanDuplicatesOutcome(roots, onProgress = onProgress).items
 
     private fun sha256(file: File): String? {
         return try {
@@ -254,20 +302,28 @@ object Cleaner {
 
     // -- Large files ---------------------------------------------------------
 
-    fun scanLargeFiles(roots: List<File>, onProgress: ((Int) -> Unit)? = null): List<File> {
-        // Cache each size during the walk so sorting never stats again.
-        val sizes = HashMap<String, Long>()
-        val all = Scanner.walkFiles(
+    fun scanLargeFilesOutcome(
+        roots: List<File>,
+        shouldContinue: () -> Boolean = { true },
+        onProgress: ((Int) -> Unit)? = null,
+    ): ScanOutcome<File> {
+        // Sizes come from the walk entries — sorting never stats again.
+        val walked = Scanner.walkEntries(
             roots,
             limit = Scanner.MAX_SCAN_VISITED,
+            shouldContinue = shouldContinue,
             onProgress = onProgress,
-        ) { file ->
-            val length = file.length()
-            if (length >= Scanner.LARGE_FILE_MIN_BYTES) {
-                sizes[file.absolutePath] = length
-                true
-            } else false
-        }
-        return all.sortedByDescending { sizes[it.absolutePath] ?: 0L }.take(300)
+        ) { entry -> entry.size >= Scanner.LARGE_FILE_MIN_BYTES }
+        val sorted = walked.items.sortedByDescending { it.size }
+        return ScanOutcome(
+            sorted.take(300).map { it.file },
+            partial = walked.partial || sorted.size > 300,
+            visited = walked.visited,
+        )
     }
+
+    fun scanLargeFiles(
+        roots: List<File>,
+        onProgress: ((Int) -> Unit)? = null,
+    ): List<File> = scanLargeFilesOutcome(roots, onProgress = onProgress).items
 }
