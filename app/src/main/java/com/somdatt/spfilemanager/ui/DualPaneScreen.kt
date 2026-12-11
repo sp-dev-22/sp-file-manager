@@ -442,7 +442,7 @@ fun DualPaneScreen(
                     )
                     Spacer(Modifier.size(10.dp))
                     Text(
-                        "Dual pane kaise kaam karta hai?",
+                        "How dual pane works",
                         style = MaterialTheme.typography.titleLarge,
                     )
                 }
@@ -452,29 +452,29 @@ fun DualPaneScreen(
                     Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "1. Dono windows me alag-alag folder kholo.\n\n" +
-                            "2. Ek window me woh folder kholo jahan " +
-                            "files bhejni hain.\n\n" +
-                            "3. Dusri window me files ko long-press " +
-                            "karke select karo.\n\n" +
-                            "4. Select karte hi dusri window ka " +
-                            "current folder blink karega aur wahan " +
-                            "\"DESTINATION\" likha aayega. Copy/Move " +
-                            "par files wahi jayengi.\n\n" +
-                            "5. Neeche Copy ya Move icon dabao. " +
-                            "Bottom bar me destination folder ka " +
-                            "naam bhi dikhega.\n\n" +
-                            "Portrait me windows upar-neeche aur " +
-                            "landscape me left-right hoti hain. " +
-                            "Share/Delete selected files par hi " +
-                            "kaam karte hain.",
+                        "1. Open a different folder in each pane.\n\n" +
+                            "2. In one pane, open the folder where " +
+                            "you want the files to go.\n\n" +
+                            "3. In the other pane, long-press files " +
+                            "to select them.\n\n" +
+                            "4. The destination pane's current " +
+                            "folder will blink and show " +
+                            "\"DESTINATION\". Copy/Move will send " +
+                            "the selected files there.\n\n" +
+                            "5. Tap the Copy or Move icon in the " +
+                            "bottom bar. The bottom bar also shows " +
+                            "the destination folder name.\n\n" +
+                            "In portrait, the panes are stacked " +
+                            "top and bottom. In landscape, they are " +
+                            "side by side. Share and Delete act on " +
+                            "the selected files.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showInfo = false }) {
-                    Text("Samajh gaya")
+                    Text("Got it")
                 }
             },
         )
@@ -738,7 +738,7 @@ private fun Pane(
             ) {
                 if (isDestination) {
                     Text(
-                        "★ DESTINATION — Copy/Move yahan jayega",
+                        "★ DESTINATION — Copy/Move goes here",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,

@@ -633,7 +633,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.6",
+                    "SP File Manager v1.0.7",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -642,17 +642,13 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.6:\n\n" +
-                            "• Copy/Move progress popup fix: it " +
-                            "now always hides when the work is " +
-                            "finished\n" +
-                            "• Apps: export the current list or " +
-                            "all apps as a JSON file\n" +
-                            "• Dual pane: selecting files makes " +
-                            "the destination folder blink with a " +
-                            "DESTINATION label; bottom bar shows " +
-                            "where Copy/Move will go; ⓘ button " +
-                            "explains dual pane\n\n" +
+                        "What's New in v1.0.7:\n\n" +
+                            "• Dual-pane info guide and " +
+                            "destination label are now in English " +
+                            "for global users\n" +
+                            "• Includes the v1.0.6 Copy/Move " +
+                            "progress popup fix, Apps JSON export, " +
+                            "and dual-pane destination blink\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,

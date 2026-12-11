@@ -5,8 +5,14 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.6 (versionCode 7) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.7 (versionCode 8) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.0.7
+
+- **English dual-pane guide** — the dual-pane info dialog and
+  destination label are now fully in English for global users.
+  App UI language for public GitHub projects stays English.
 
 ## What's new in v1.0.6
 
@@ -21,9 +27,9 @@ uses Android's built-in APIs.
   size, split count, install/update dates, and APK paths.
 - **Dual-pane destination blink + guide** — selecting files in one
   pane makes the other pane's current folder blink with a
-  **DESTINATION — Copy/Move yahan jayega** label; the bottom bar also
+  **DESTINATION — Copy/Move goes here** label; the bottom bar also
   shows `Copy/Move → folder`. The ⓘ button explains dual pane in
-  simple Hinglish steps.
+  simple English steps.
 
 ## What's new in v1.0.5
 
@@ -233,7 +239,7 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.6.apk` release (tag `v1.0.6`) + rolling
+`sp-file-manager-v1.0.7.apk` release (tag `v1.0.7`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
