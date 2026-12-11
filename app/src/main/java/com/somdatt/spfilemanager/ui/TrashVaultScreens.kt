@@ -4,6 +4,10 @@ import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +33,8 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material3.AlertDialog
@@ -36,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -64,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.Format
+import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.Trash
 import com.somdatt.spfilemanager.data.TrashItem
 import com.somdatt.spfilemanager.data.Vault
@@ -381,6 +389,73 @@ fun VaultScreen(
     var refreshKey by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<VaultItem?>(null) }
+    var confirmExport by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf<OpProgress?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    // Backup export/import go through the system file picker, so the
+    // backup can live anywhere (Download, SD card, another app).
+    // This screen is only reachable after fingerprint/PIN unlock,
+    // so export/import are unlock-gated by construction.
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        progress = OpProgress("Exporting Vault backup", 0, 0, 0, "")
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val output = context.contentResolver
+                        .openOutputStream(uri, "wt")
+                    if (output == null) {
+                        "Vault backup export failed"
+                    } else {
+                        output.use {
+                            Vault.exportBackup(context, it) { update ->
+                                mainHandler.post { progress = update }
+                            }.message
+                        }
+                    }
+                } catch (e: Exception) {
+                    "Vault backup export failed"
+                }
+            }
+            progress = null
+            busy = false
+            snackbar.showSnackbar(message)
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || busy) return@rememberLauncherForActivityResult
+        busy = true
+        progress = OpProgress("Importing Vault backup", 0, 0, 0, "")
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val input = context.contentResolver
+                        .openInputStream(uri)
+                    if (input == null) {
+                        "Vault backup import failed"
+                    } else {
+                        input.use {
+                            Vault.importBackup(context, it) { update ->
+                                mainHandler.post { progress = update }
+                            }.message
+                        }
+                    }
+                } catch (e: Exception) {
+                    "Vault backup import failed"
+                }
+            }
+            progress = null
+            busy = false
+            refreshKey++
+            snackbar.showSnackbar(message)
+        }
+    }
 
     val items by produceState<List<VaultItem>?>(null, refreshKey) {
         value = withContext(Dispatchers.IO) { Vault.list(context) }
@@ -423,6 +498,33 @@ fun VaultScreen(
                         )
                     }
                 },
+                actions = {
+                    IconButton(
+                        onClick = { confirmExport = true },
+                        enabled = !busy && !items.isNullOrEmpty(),
+                    ) {
+                        Icon(
+                            Icons.Filled.FileUpload,
+                            contentDescription = "Export Vault backup",
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            importLauncher.launch(
+                                arrayOf(
+                                    "application/zip",
+                                    "application/octet-stream",
+                                )
+                            )
+                        },
+                        enabled = !busy,
+                    ) {
+                        Icon(
+                            Icons.Filled.FileDownload,
+                            contentDescription = "Import Vault backup",
+                        )
+                    }
+                },
             )
         },
         snackbarHost = {
@@ -460,7 +562,8 @@ fun VaultScreen(
                         )
                         Text(
                             "Use \"Move to Vault\" from a file's menu " +
-                                "to hide it here.",
+                                "to hide it here, or import a Vault " +
+                                "backup with the download icon above.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -613,6 +716,89 @@ fun VaultScreen(
                     Text("Cancel")
                 }
             },
+        )
+    }
+
+    if (confirmExport) {
+        AlertDialog(
+            onDismissRequest = { confirmExport = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.FileUpload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        "Export Vault backup?",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            },
+            text = {
+                Text(
+                    "All Vault items will be saved into one backup " +
+                        "file, so they survive uninstalling or " +
+                        "updating the app. Import it back from this " +
+                        "screen after reinstalling.\n\n" +
+                        "⚠️ The backup is NOT encrypted (the Vault " +
+                        "is hide-only). Anyone who gets the backup " +
+                        "file can open it — store it somewhere safe.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExport = false
+                    exportLauncher.launch("sp-vault-backup.zip")
+                }) {
+                    Icon(
+                        Icons.Filled.FileUpload,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Export backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmExport = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    progress?.let { current ->
+        AlertDialog(
+            onDismissRequest = { /* wait for backup operation */ },
+            title = {
+                Text(
+                    "${current.verb}… ${current.current}/${current.total} | " +
+                        "${current.percent}%",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LinearProgressIndicator(
+                        progress = { current.percent / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (current.currentName.isNotEmpty()) {
+                        Text(
+                            current.currentName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
         )
     }
 }

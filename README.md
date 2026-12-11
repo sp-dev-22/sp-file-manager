@@ -5,8 +5,47 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.4 (versionCode 5) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.5 (versionCode 6) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.0.5
+
+- **Vault backup/export + import** — inside the Vault (after
+  fingerprint/PIN unlock), the upload icon exports the whole vault
+  to one backup .zip through the system file picker (manifest +
+  per-item metadata, so original names/paths/dates restore
+  exactly); the download icon imports a backup back, renaming
+  conflicts with " (1)" instead of overwriting. Export warns first:
+  the backup is **NOT encrypted** (vault is hide-only) — store it
+  safely. Export before uninstalling/updating, import after
+  reinstalling, and vault files survive.
+- **Apps (app manager)** — Home → Apps lists installed apps
+  (icon, name, version, APK size, package) with search, User /
+  System / All filter and sort by name / APK size / updated date.
+  Actions: Open, App info (system settings), Extract APK to
+  Download (split-APK apps are bundled base + splits into one
+  `.apks` file, since base.apk alone would not install), Uninstall
+  (user apps, system confirmation). "APK size" is base + splits
+  only; app data/cache would need Usage Access, which is not
+  requested. Uses `QUERY_ALL_PACKAGES` (no runtime dialog) so the
+  System filter is complete; the list loads only when the screen
+  opens, so launch time is unaffected.
+- **Recent files + Favorite folders** — Home → Recent / Favorites.
+  Every file opened in the app is remembered (50 max, stale
+  entries pruned, clear/remove options; vault files are never
+  recorded). Star any folder from its row menu, the folder
+  screen's star button, or a dual-pane header, then jump straight
+  to it. Separate from SP Player's media Favorites/Recently
+  Played, which stay in the player library.
+- **Dual pane** — Home → Dual pane, or a folder's ⋮ menu. Two
+  folders at once: side by side in landscape / on large screens,
+  stacked top/bottom in portrait. Each pane navigates and selects
+  independently (long-press to select); the bottom bar copies /
+  moves the active pane's selection straight to the other pane,
+  plus share, delete (Recycle Bin aware), select-all and clear.
+  Pane headers have parent-folder, favorite-star, new-folder and
+  refresh icons. Single-pane browsing is unchanged and remains
+  the default.
 
 ## What's new in v1.0.4
 
@@ -154,8 +193,14 @@ uses Android's built-in APIs.
   - The cleaner never touches `Android/data` or `Android/obb`.
 - **Open with / Install** — unknown types get Open with / Share; tapping
   an APK offers Install (system installer).
+- **Apps** — app manager (search/filter/sort, open, app info,
+  extract APK/.apks, uninstall).
+- **Recent files + Favorite folders** — opened-file history and
+  starred folders on Home.
+- **Dual pane** — two folders at once with copy/move between panes.
 - **Home screen** — storage usage (free/total + progress bar), category
-  tiles, Internal/SD entry, Cleaner entry, About / What's New.
+  tiles, Internal/SD entry, SP Player, Cleaner, Recycle Bin, Apps,
+  Recent, Favorites, Dual pane, Settings, About / What's New.
 
 ## Why the permission?
 
@@ -170,11 +215,39 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.4.apk` release (tag `v1.0.4`) + rolling
+`sp-file-manager-v1.0.5.apk` release (tag `v1.0.5`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
 (compileSdk 37.2, targetSdk 37, Java 11).
+
+## Phone-test checklist (v1.0.5)
+
+1. Vault backup: put a file + folder in Vault, export backup to
+   Download (warning dialog shows NOT encrypted), delete the vault
+   items, import the backup — both back with original names/paths.
+   Import the same backup again — copies renamed " (1)", nothing
+   overwritten. Import a random .zip — rejected as not a vault
+   backup. Export/import only reachable after unlock.
+2. Apps: Home → Apps loads with icons; User/System/All counts look
+   right; search by name and package; sort by size/date. Open an
+   app, App info opens system settings, Extract APK lands in
+   Download (split app → one .apks bundle, message says so),
+   Uninstall a test app → list refreshes. System apps have no
+   Uninstall option.
+3. Recent/Favorites: open a photo, a PDF and a song — all appear
+   in Home → Recent with opened time; tap reopens; remove one;
+   clear list. Star a folder (row menu + folder star button) —
+   appears in Favorites and opens; unstar removes it. Delete a
+   recent file elsewhere — it disappears from Recent (pruned).
+4. Dual pane: portrait = stacked panes, landscape = side by side.
+   Navigate each pane independently; long-press select in one
+   pane, Copy to other pane, then Move back; delete goes to
+   Recycle Bin; new folder + star from pane header; back clears
+   selection first, then exits. Active pane is highlighted.
+5. Regression: launch speed, icons, hide files/vault unlock,
+   ZIP, recycle bin, PiP auto-hide, extra-low volume,
+   notification tap, Stop button, navigation insets.
 
 ## Phone-test checklist (v1.0.4)
 
@@ -264,9 +337,10 @@ Local build (with Android Studio / SDK): `gradle assembleDebug`
 
 ## Planned for later
 
-App manager / APK extract, recent files + favorite folders,
-dual-pane. (ZIP, Recycle Bin and Hide Files/vault shipped in
-v1.0.4.)
+Nothing currently — the future-updates list is fully built as of
+v1.0.5 (Hide Files/vault, ZIP and Recycle Bin in v1.0.4; vault
+backup, app manager, recent files + favorite folders and
+dual-pane in v1.0.5).
 
 ## License
 

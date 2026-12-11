@@ -20,6 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
@@ -98,6 +102,9 @@ fun HomeScreen(
     onRecycleBinChange: (Boolean) -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onVaultTrigger: () -> Unit = {},
+    onOpenApps: () -> Unit = {},
+    onOpenRecentFavorites: (Boolean) -> Unit = {},
+    onOpenDualPane: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
@@ -371,6 +378,62 @@ fun HomeScreen(
                 }
             }
 
+
+            // Apps / App manager entry
+            HomeEntryCard(
+                icon = Icons.Filled.Apps,
+                title = "Apps",
+                subtitle = "Installed apps — open, app info, " +
+                    "extract APK, uninstall",
+                containerColor = MaterialTheme.colorScheme
+                    .secondaryContainer,
+                contentColor = MaterialTheme.colorScheme
+                    .onSecondaryContainer,
+                onClick = onOpenApps,
+            )
+
+            // Recent files + Favorite folders entry
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                HomeEntryCard(
+                    icon = Icons.Filled.History,
+                    title = "Recent",
+                    subtitle = "Recently opened files",
+                    containerColor = MaterialTheme.colorScheme
+                        .primaryContainer,
+                    contentColor = MaterialTheme.colorScheme
+                        .onPrimaryContainer,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenRecentFavorites(false) },
+                )
+                HomeEntryCard(
+                    icon = Icons.Filled.Star,
+                    title = "Favorites",
+                    subtitle = "Starred folders",
+                    containerColor = MaterialTheme.colorScheme
+                        .tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme
+                        .onTertiaryContainer,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onOpenRecentFavorites(true) },
+                )
+            }
+
+            // Dual-pane entry
+            HomeEntryCard(
+                icon = Icons.Filled.VerticalSplit,
+                title = "Dual pane",
+                subtitle = "Two folders at once — copy/move " +
+                    "between panes",
+                containerColor = MaterialTheme.colorScheme
+                    .secondaryContainer,
+                contentColor = MaterialTheme.colorScheme
+                    .onSecondaryContainer,
+                onClick = onOpenDualPane,
+            )
+
             // Extra clearance above the navigation bar.
             Spacer(Modifier.height(16.dp).navigationBarsPadding())
         }
@@ -570,7 +633,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.4",
+                    "SP File Manager v1.0.5",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -579,23 +642,23 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.4:\n\n" +
-                            "• Icons instead of text for buttons " +
-                            "wherever the icon is clear (dialogs " +
-                            "keep text where it matters)\n" +
-                            "• Hidden files: dot-files hidden by " +
-                            "default, toggle in Settings (gear) " +
-                            "or the folder ⋮ menu\n" +
-                            "• Vault: hide files in app-private " +
-                            "storage (not encrypted). Open it with " +
-                            "your chosen secret trigger + " +
-                            "fingerprint/PIN — set it in Settings\n" +
-                            "• ZIP: Compress to ZIP, tap a .zip " +
-                            "to see contents and extract (never " +
-                            "overwrites)\n" +
-                            "• Recycle Bin: delete now moves to " +
-                            "the bin for 30 days (restore anytime; " +
-                            "can be turned off in Settings)\n\n" +
+                        "What's New in v1.0.5:\n\n" +
+                            "• Vault backup: export/import the " +
+                            "whole Vault as one file (from inside " +
+                            "the Vault) so hidden files survive " +
+                            "uninstall/update. Backup is NOT " +
+                            "encrypted — store it safely\n" +
+                            "• Apps: app manager with search, " +
+                            "User/System filter, sort, open, app " +
+                            "info, extract APK (split apps become " +
+                            "one .apks bundle), uninstall\n" +
+                            "• Recent files + Favorite folders: " +
+                            "star folders, jump back to files " +
+                            "you opened\n" +
+                            "• Dual pane: two folders at once " +
+                            "(side by side in landscape, stacked " +
+                            "in portrait) with copy/move between " +
+                            "panes\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -606,6 +669,53 @@ fun HomeScreen(
                 TextButton(onClick = { showAbout = false }) { Text("OK") }
             },
         )
+    }
+}
+
+
+@Composable
+private fun HomeEntryCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    containerColor: androidx.compose.ui.graphics.Color,
+    contentColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth().clickable { onClick() },
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(36.dp),
+                tint = contentColor,
+            )
+            Spacer(Modifier.size(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = contentColor,
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = contentColor,
+                )
+            }
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open $title",
+                tint = contentColor,
+            )
+        }
     }
 }
 

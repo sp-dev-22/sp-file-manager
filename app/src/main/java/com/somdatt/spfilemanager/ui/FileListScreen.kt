@@ -55,6 +55,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SortByAlpha
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -120,6 +123,7 @@ import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.FolderStats
 import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.PlayerStore
+import com.somdatt.spfilemanager.data.RecentFavorites
 import com.somdatt.spfilemanager.data.ScanOutcome
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Trash
@@ -159,6 +163,7 @@ fun FileListScreen(
     onToggleHidden: () -> Unit = {},
     roots: List<File> = emptyList(),
     onVaultTrigger: () -> Unit = {},
+    onOpenDualPane: (File) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -181,6 +186,16 @@ fun FileListScreen(
     var searchPartial by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var playlistTarget by remember { mutableStateOf<FileEntry?>(null) }
+
+    var isFavoriteFolder by remember(browseDir?.absolutePath) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(browseDir?.absolutePath) {
+        val dir = browseDir
+        isFavoriteFolder = dir != null && withContext(Dispatchers.IO) {
+            RecentFavorites.isFavoriteFolder(context, dir)
+        }
+    }
 
     var sortField by remember { mutableStateOf(SortField.NAME) }
     var ascending by remember { mutableStateOf(true) }
@@ -327,6 +342,7 @@ fun FileListScreen(
         if (entry.isDirectory) {
             onOpenDir(entry.file)
         } else if (ZipOps.isZip(entry.file)) {
+            RecentFavorites.recordOpened(context, entry.file)
             zipTarget = entry
         } else {
             // Sibling list for the viewers: same kind only, converted to
@@ -488,6 +504,35 @@ fun FileListScreen(
                     onSelectMode = { selectionMode = true },
                     showHidden = showHidden,
                     onToggleHidden = onToggleHidden,
+                    isFavoriteFolder = isFavoriteFolder,
+                    onToggleFavoriteFolder = if (browseDir != null) {
+                        {
+                            scope.launch {
+                                val nowFavorite =
+                                    withContext(Dispatchers.IO) {
+                                        RecentFavorites
+                                            .toggleFavoriteFolder(
+                                                context, browseDir
+                                            )
+                                    }
+                                isFavoriteFolder = nowFavorite
+                                snackbar.showSnackbar(
+                                    if (nowFavorite) {
+                                        "Added to Favorite folders"
+                                    } else {
+                                        "Removed from Favorite folders"
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenDualPane = if (browseDir != null) {
+                        { onOpenDualPane(browseDir) }
+                    } else {
+                        null
+                    },
                 )
             }
         },
@@ -698,6 +743,36 @@ fun FileListScreen(
                                             queueFile(entry, playNext = false)
                                         RowAction.ADD_PLAYLIST ->
                                             playlistTarget = entry
+                                        RowAction.FAVORITE_FOLDER -> {
+                                            scope.launch {
+                                                val nowFavorite =
+                                                    withContext(
+                                                        Dispatchers.IO
+                                                    ) {
+                                                        RecentFavorites
+                                                            .toggleFavoriteFolder(
+                                                                context,
+                                                                entry.file,
+                                                            )
+                                                    }
+                                                if (browseDir != null &&
+                                                    entry.file.absolutePath ==
+                                                    browseDir.absolutePath
+                                                ) {
+                                                    isFavoriteFolder =
+                                                        nowFavorite
+                                                }
+                                                snackbar.showSnackbar(
+                                                    if (nowFavorite) {
+                                                        "Added to " +
+                                                            "Favorite folders"
+                                                    } else {
+                                                        "Removed from " +
+                                                            "Favorite folders"
+                                                    }
+                                                )
+                                            }
+                                        }
                                         RowAction.FAVORITE -> {
                                             val nowFavorite =
                                                 PlayerStore.toggleFavorite(
@@ -1217,6 +1292,9 @@ private fun NormalTopBar(
     onSelectMode: () -> Unit,
     showHidden: Boolean = false,
     onToggleHidden: () -> Unit = {},
+    isFavoriteFolder: Boolean = false,
+    onToggleFavoriteFolder: (() -> Unit)? = null,
+    onOpenDualPane: (() -> Unit)? = null,
 ) {
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -1235,6 +1313,27 @@ private fun NormalTopBar(
             }
         },
         actions = {
+            if (onToggleFavoriteFolder != null) {
+                IconButton(onClick = onToggleFavoriteFolder) {
+                    Icon(
+                        if (isFavoriteFolder) {
+                            Icons.Filled.Star
+                        } else {
+                            Icons.Filled.StarBorder
+                        },
+                        contentDescription = if (isFavoriteFolder) {
+                            "Remove favorite folder"
+                        } else {
+                            "Add favorite folder"
+                        },
+                        tint = if (isFavoriteFolder) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
             IconButton(onClick = onSearch) {
                 Icon(Icons.Filled.Search, contentDescription = "Search")
             }
@@ -1337,6 +1436,18 @@ private fun NormalTopBar(
                         },
                         onClick = { moreMenu = false; onToggleHidden() },
                     )
+                    if (onOpenDualPane != null) {
+                        DropdownMenuItem(
+                            text = { Text("Dual pane") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.VerticalSplit,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = { moreMenu = false; onOpenDualPane() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Refresh") },
                         leadingIcon = {
@@ -1548,7 +1659,7 @@ private fun PasteBar(
 private enum class RowAction {
     OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS,
     PLAY_NEXT, ADD_QUEUE, ADD_PLAYLIST, FAVORITE,
-    COMPRESS, EXTRACT, VAULT,
+    COMPRESS, EXTRACT, VAULT, FAVORITE_FOLDER,
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1623,6 +1734,12 @@ private fun FileRow(
                         if (!entry.isDirectory && ZipOps.isZip(entry.file)) {
                             add(RowAction.EXTRACT to "Extract ZIP")
                         }
+                        if (entry.isDirectory) {
+                            add(
+                                RowAction.FAVORITE_FOLDER to
+                                    "Add / remove Favorite folder"
+                            )
+                        }
                         add(RowAction.COMPRESS to "Compress to ZIP")
                         add(RowAction.VAULT to "Move to Vault")
                         add(RowAction.SHARE to "Share")
@@ -1676,6 +1793,8 @@ private fun FileRow(
                                             Icons.Filled.Unarchive
                                         RowAction.VAULT ->
                                             Icons.Filled.Lock
+                                        RowAction.FAVORITE_FOLDER ->
+                                            Icons.Filled.Star
                                     },
                                     contentDescription = null,
                                     tint = if (action == RowAction.DELETE) {

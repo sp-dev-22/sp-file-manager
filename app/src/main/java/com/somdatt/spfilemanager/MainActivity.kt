@@ -56,9 +56,13 @@ import com.somdatt.spfilemanager.data.CategoryKind
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
+import com.somdatt.spfilemanager.data.RecentFavorites
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Storage
+import com.somdatt.spfilemanager.ui.AppManagerScreen
 import com.somdatt.spfilemanager.ui.AudioPlayerScreen
+import com.somdatt.spfilemanager.ui.DualPaneScreen
+import com.somdatt.spfilemanager.ui.RecentFavoritesScreen
 import com.somdatt.spfilemanager.ui.CleanerScreen
 import com.somdatt.spfilemanager.ui.ClipboardState
 import com.somdatt.spfilemanager.ui.FileListScreen
@@ -316,6 +320,9 @@ private sealed interface Dest {
     data class TextView(val file: File) : Dest
     data object TrashDest : Dest
     data object VaultDest : Dest
+    data object AppsDest : Dest
+    data class RecentFavoritesDest(val favoritesTab: Boolean) : Dest
+    data class DualPaneDest(val leftDir: File) : Dest
 }
 
 @Composable
@@ -477,6 +484,14 @@ private fun SpFileManagerApp() {
     }
 
     fun openFile(file: File, siblings: List<File>) {
+        // File-level Recent list (v1.0.5); cheap prefs write, and
+        // vault payloads are never recorded (private paths).
+        if (!file.absolutePath.startsWith(
+                File(context.filesDir, "vault").absolutePath
+            )
+        ) {
+            RecentFavorites.recordOpened(context, file)
+        }
         // Kind from the name only — opening a file must not stat siblings.
         when (FileTypes.kindFromName(file.name)) {
             FileKind.IMAGE -> {
@@ -550,6 +565,13 @@ private fun SpFileManagerApp() {
             },
             onOpenTrash = { push(Dest.TrashDest) },
             onVaultTrigger = { vaultAuthOpen = true },
+            onOpenApps = { push(Dest.AppsDest) },
+            onOpenRecentFavorites = { favorites ->
+                push(Dest.RecentFavoritesDest(favorites))
+            },
+            onOpenDualPane = {
+                push(Dest.DualPaneDest(Storage.primaryRoot()))
+            },
         )
 
         is Dest.Browse -> FileListScreen(
@@ -578,6 +600,7 @@ private fun SpFileManagerApp() {
             },
             roots = roots,
             onVaultTrigger = { vaultAuthOpen = true },
+            onOpenDualPane = { dir -> push(Dest.DualPaneDest(dir)) },
         )
 
         is Dest.Category -> FileListScreen(
@@ -605,6 +628,7 @@ private fun SpFileManagerApp() {
             },
             roots = roots,
             onVaultTrigger = { vaultAuthOpen = true },
+            onOpenDualPane = { dir -> push(Dest.DualPaneDest(dir)) },
         )
 
         Dest.CleanerDest -> CleanerScreen(
@@ -652,6 +676,35 @@ private fun SpFileManagerApp() {
         )
 
         Dest.VaultDest -> VaultScreen(
+            onBack = { pop() },
+            onOpenFile = { file, siblings -> openFile(file, siblings) },
+        )
+
+        Dest.AppsDest -> AppManagerScreen(
+            onBack = { pop() },
+        )
+
+        is Dest.RecentFavoritesDest -> RecentFavoritesScreen(
+            initialTabFavorites = dest.favoritesTab,
+            onBack = { pop() },
+            onOpenFile = { file, siblings -> openFile(file, siblings) },
+            onOpenDir = { navigateToDir(it) },
+        )
+
+        is Dest.DualPaneDest -> DualPaneScreen(
+            initialLeft = dest.leftDir,
+            initialRight = remember(dest.leftDir.absolutePath) {
+                val download = File(Storage.primaryRoot(), "Download")
+                if (download.isDirectory &&
+                    download.absolutePath != dest.leftDir.absolutePath
+                ) {
+                    download
+                } else {
+                    Storage.primaryRoot()
+                }
+            },
+            roots = roots,
+            showHidden = showHidden,
             onBack = { pop() },
             onOpenFile = { file, siblings -> openFile(file, siblings) },
         )

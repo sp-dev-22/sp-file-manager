@@ -24,6 +24,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Tapping an APK offers the system installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- App manager (v1.0.5): list all installed apps incl. system
+         apps for the User/System filter and APK extraction. A
+         <queries> MAIN/LAUNCHER declaration would only reveal
+         launchable apps. No runtime dialog; distributed via GitHub
+         Releases, not Play Store. -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <!-- Vault fingerprint unlock (framework BiometricPrompt, PIN fallback). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT"

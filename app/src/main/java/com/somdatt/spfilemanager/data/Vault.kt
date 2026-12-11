@@ -2,7 +2,13 @@ package com.somdatt.spfilemanager.data
 
 import android.content.Context
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** One file/folder inside the hidden vault. */
@@ -178,4 +184,314 @@ object Vault {
     /** Permanently delete one vault item. Irreversible. */
     fun deleteForever(item: VaultItem): Boolean =
         FileOps.deleteRecursive(item.itemDir)
+
+    // -- Backup / export + restore / import (v1.0.5) --------------------------
+    //
+    // Format: a plain .zip holding manifest.json + items/<id>/meta.json
+    // + items/<id>/<payload name> (folders recursively). The backup is
+    // NOT encrypted (vault is hide-only by the user's decision) — the
+    // UI warns before export. It exists so vault files survive an
+    // uninstall/update: export before updating, import after.
+
+    private const val BACKUP_MANIFEST = "manifest.json"
+    private const val BACKUP_FORMAT = "sp-file-manager-vault-backup"
+    private const val MAX_BACKUP_ENTRIES = 50_000
+
+    /**
+     * Write the whole vault as a backup zip to [output] (from the
+     * system file picker's CreateDocument). Caller must have unlocked
+     * the vault first. Streamed; progress counts items.
+     */
+    fun exportBackup(
+        context: Context,
+        output: OutputStream,
+        onProgress: ((OpProgress) -> Unit)? = null,
+    ): OpResult {
+        val items = list(context)
+        return try {
+            var done = 0
+            fun emit(name: String, finished: Boolean = false) {
+                onProgress?.invoke(
+                    OpProgress(
+                        "Exporting Vault backup",
+                        done,
+                        items.size,
+                        if (finished) 100
+                        else if (items.isEmpty()) 0
+                        else (done * 100 / items.size).coerceIn(0, 99),
+                        name,
+                    )
+                )
+            }
+            emit("")
+            ZipOutputStream(output.buffered()).use { zip ->
+                val manifestItems = JSONArray()
+                for (item in items) {
+                    manifestItems.put(
+                        JSONObject()
+                            .put("id", item.id)
+                            .put("name", item.name)
+                            .put("originalPath", item.originalPath)
+                            .put("addedAt", item.addedAt)
+                            .put("sizeBytes", item.sizeBytes)
+                            .put("isDirectory", item.isDirectory)
+                    )
+                }
+                val manifest = JSONObject()
+                    .put("format", BACKUP_FORMAT)
+                    .put("version", 1)
+                    .put("exportedAt", System.currentTimeMillis())
+                    .put("items", manifestItems)
+                zip.putNextEntry(ZipEntry(BACKUP_MANIFEST))
+                zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                for (item in items) {
+                    emit(item.name)
+                    // meta.json rides along so restore keeps the
+                    // original name/path/date exactly.
+                    val metaFile = File(item.itemDir, "meta.json")
+                    if (metaFile.isFile) {
+                        zip.putNextEntry(
+                            ZipEntry("items/${item.id}/meta.json")
+                        )
+                        metaFile.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    addToZip(zip, item.payload, "items/${item.id}/${item.name}")
+                    done++
+                    emit(item.name)
+                }
+            }
+            emit("", finished = true)
+            OpResult(
+                items.size, 0,
+                "Vault backup exported (${items.size} item(s)) ✓ — " +
+                    "it is NOT encrypted, store it safely",
+            )
+        } catch (e: Exception) {
+            OpResult(0, 1, "Vault backup export failed")
+        }
+    }
+
+    private fun addToZip(zip: ZipOutputStream, file: File, entryName: String) {
+        if (file.isDirectory) {
+            zip.putNextEntry(ZipEntry("$entryName/"))
+            zip.closeEntry()
+            val children = file.listFiles() ?: emptyArray()
+            for (child in children) {
+                addToZip(zip, child, "$entryName/${child.name}")
+            }
+        } else {
+            zip.putNextEntry(ZipEntry(entryName))
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    zip.write(buffer, 0, read)
+                }
+            }
+            zip.closeEntry()
+        }
+    }
+
+    /**
+     * Restore a backup zip from [input] (OpenDocument picker) into
+     * the vault. Caller must have unlocked the vault first.
+     * Extracts to a temp folder with zip-slip protection, validates
+     * the manifest, then moves each item in under a fresh id.
+     * Conflicts: an item whose name+originalPath already exists in
+     * the vault is imported under a " (1)" name — never overwrites.
+     */
+    fun importBackup(
+        context: Context,
+        input: InputStream,
+        onProgress: ((OpProgress) -> Unit)? = null,
+    ): OpResult {
+        val tempDir = File(
+            context.applicationContext.cacheDir,
+            "vault-import-" + System.currentTimeMillis(),
+        )
+        return try {
+            tempDir.mkdirs()
+            val tempCanonical = tempDir.canonicalPath
+            var processed = 0
+            ZipInputStream(input.buffered()).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    processed++
+                    if (processed > MAX_BACKUP_ENTRIES) {
+                        return OpResult(
+                            0, 1,
+                            "Backup has too many files — not imported",
+                        )
+                    }
+                    val entryName = entry.name.replace('\\', '/')
+                    val outFile = File(tempDir, entryName)
+                    val outCanonical = try {
+                        outFile.canonicalPath
+                    } catch (e: Exception) {
+                        zip.closeEntry()
+                        continue
+                    }
+                    if (outCanonical != tempCanonical &&
+                        !outCanonical.startsWith("$tempCanonical/")
+                    ) {
+                        // Zip-slip attempt: skip the entry.
+                        zip.closeEntry()
+                        continue
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        outFile.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = zip.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    }
+                    zip.closeEntry()
+                }
+            }
+            val manifestFile = File(tempDir, BACKUP_MANIFEST)
+            if (!manifestFile.isFile) {
+                return OpResult(
+                    0, 1,
+                    "This is not an SP File Manager vault backup",
+                )
+            }
+            val manifest = JSONObject(
+                manifestFile.readText(Charsets.UTF_8)
+            )
+            if (manifest.optString("format") != BACKUP_FORMAT) {
+                return OpResult(
+                    0, 1,
+                    "This is not an SP File Manager vault backup",
+                )
+            }
+            val manifestItems = manifest.optJSONArray("items")
+                ?: JSONArray()
+            val existing = list(context)
+            var ok = 0
+            var fail = 0
+            var renamed = 0
+            for (i in 0 until manifestItems.length()) {
+                val obj = manifestItems.optJSONObject(i) ?: continue
+                val backupId = obj.optString("id")
+                var name = obj.optString("name")
+                val originalPath = obj.optString("originalPath")
+                if (backupId.isEmpty() || name.isEmpty() ||
+                    name.contains('/') || name == "." || name == ".."
+                ) {
+                    fail++
+                    continue
+                }
+                val payload = File(tempDir, "items/$backupId/$name")
+                if (!payload.exists()) {
+                    fail++
+                    continue
+                }
+                // Conflict: same name from the same original path
+                // already in the vault → import renamed, never
+                // overwrite the existing item.
+                if (existing.any {
+                        it.name == name &&
+                            it.originalPath == originalPath
+                    }
+                ) {
+                    val base = name.substringBeforeLast('.', name)
+                    val ext = name.substringAfterLast('.', "")
+                    var n = 1
+                    var candidate: String
+                    do {
+                        candidate = if (ext.isEmpty()) {
+                            "$base ($n)"
+                        } else {
+                            "$base ($n).$ext"
+                        }
+                        n++
+                    } while (existing.any { it.name == candidate })
+                    name = candidate
+                    renamed++
+                }
+                val newId = System.currentTimeMillis().toString() + "-" +
+                    UUID.randomUUID().toString().take(8)
+                val itemDir = File(vaultDir(context), newId)
+                val moved = try {
+                    if (!itemDir.mkdirs() && !itemDir.isDirectory) {
+                        false
+                    } else {
+                        val meta = JSONObject()
+                            .put("name", name)
+                            .put("originalPath", originalPath)
+                            .put(
+                                "addedAt",
+                                obj.optLong(
+                                    "addedAt",
+                                    System.currentTimeMillis(),
+                                ),
+                            )
+                            .put(
+                                "sizeBytes",
+                                FileOps.treeSize(payload),
+                            )
+                            .put(
+                                "isDirectory",
+                                obj.optBoolean(
+                                    "isDirectory",
+                                    payload.isDirectory,
+                                ),
+                            )
+                        File(itemDir, "meta.json")
+                            .writeText(meta.toString(), Charsets.UTF_8)
+                        FileOps.moveToExact(payload, File(itemDir, name))
+                    }
+                } catch (e: Exception) {
+                    false
+                }
+                if (moved) {
+                    ok++
+                } else {
+                    FileOps.deleteRecursive(itemDir)
+                    fail++
+                }
+                onProgress?.invoke(
+                    OpProgress(
+                        "Importing Vault backup",
+                        ok + fail,
+                        manifestItems.length(),
+                        if (manifestItems.length() == 0) 100
+                        else ((ok + fail) * 100 /
+                            manifestItems.length()).coerceIn(0, 100),
+                        name,
+                    )
+                )
+            }
+            when {
+                ok == 0 && fail == 0 ->
+                    OpResult(0, 0, "Backup was empty — nothing imported")
+                fail == 0 -> OpResult(
+                    ok, 0,
+                    "Imported $ok item(s) into Vault ✓" +
+                        if (renamed > 0) {
+                            " ($renamed renamed to avoid overwrite)"
+                        } else {
+                            ""
+                        },
+                )
+                else -> OpResult(
+                    ok, fail,
+                    "Imported $ok item(s), $fail failed",
+                )
+            }
+        } catch (e: Exception) {
+            OpResult(0, 1, "Vault backup import failed — file may be damaged")
+        } finally {
+            FileOps.deleteRecursive(tempDir)
+        }
+    }
 }
