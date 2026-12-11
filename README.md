@@ -5,8 +5,38 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.2 (versionCode 3) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.3 (versionCode 4) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.0.3
+
+- **Extra-low Volume slider** — one Volume dialog in both players.
+  Player volume 0–100% (1% steps, presets 10/25/50/100, remembered,
+  default 100%) scales the player's own output, so it goes **below
+  Android's lowest system volume step** — the inverse of Volume
+  Boost. Works in audio, video and background/audio-only playback.
+  In the video player, swiping down lowers system volume to its
+  lowest step and then keeps going into extra-low player volume;
+  swiping up restores player volume to 100% first, then raises
+  system volume. Volume Boost (0 to +12 dB) lives in the same dialog
+  in the audio player. No equalizer / bass boost.
+- **Notification tap opens the right player** — tapping the audio
+  notification opens the audio player; tapping the background-video
+  notification opens the video player and takes playback back at the
+  exact position. The notification is a modern media-style
+  notification (prev / play-pause / next compact, Stop expanded,
+  position/duration, sleep countdown, app small icon) with
+  **no thumbnail / large icon**. Swiping it away while paused stops
+  playback. The Stop ⏹️ button still stops playback and removes
+  the notification.
+- **PiP auto-hide** — the picture-in-picture button only appears on
+  phones that actually support PiP, and Home-button PiP only engages
+  where PiP is supported and allowed. Where PiP exists but is
+  blocked in system settings, tapping the button opens the system
+  Picture-in-picture settings for the app.
+- **Duplicate controls merged** — one sleep-timer control (with
+  countdown), one Volume entry per player, repeat state shown on
+  the repeat button itself instead of a duplicate status line.
 
 ## What's new in v1.0.2 — SP Player
 
@@ -56,13 +86,16 @@ uses Android's built-in APIs.
   next/previous photo, details (dimensions/size/date).
 - **SP Player (video)** — framework TextureView/MediaPlayer (no Media3),
   resume, playlist + queue, repeat/shuffle, aspect ratio + pinch zoom,
-  PiP, background audio-only play, press-and-hold 2x, 0.25x–3x speed,
+  PiP (auto-hidden where unsupported), background audio-only play,
+  press-and-hold 2x, 0.25x–3x speed, extra-low Volume slider,
   configurable seek step, brightness/volume gestures, lock mode,
   video info. Formats like MKV depend on the phone's codecs.
 - **SP Player (audio)** — MediaPlayer, resume, playlist + queue,
-  repeat/shuffle, speed, volume boost, `.lrc` lyrics, Favorites,
+  repeat/shuffle, speed, extra-low Volume slider + volume boost,
+  `.lrc` lyrics, Favorites,
   Recently Played, custom playlists, sleep timer, **background play**
-  with a foreground service + notification controls.
+  with a foreground service + media notification (tap opens the
+  player; no thumbnail).
 - **PDF Viewer** — framework PdfRenderer, page swipe, page slider,
   pinch zoom + zoom buttons, page number, go-to-page.
 - **Text Viewer/Editor** — open .txt and common text files, find in file,
@@ -93,13 +126,42 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.2.apk` release (tag `v1.0.2`) + rolling
+`sp-file-manager-v1.0.3.apk` release (tag `v1.0.3`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
 (compileSdk 37.2, targetSdk 37, Java 11).
 
-## Phone-test checklist (v1.0.2)
+## Phone-test checklist (v1.0.3)
+
+1. PiP: on a phone without PiP the video top bar has **no** PiP
+   button and pressing Home just backgrounds the app. On a PiP phone
+   the button works; if PiP is blocked in system settings, tapping
+   it opens the Picture-in-picture settings page.
+2. Extra-low volume: set phone volume to its lowest step, open
+   Volume in the audio player, slide to 50% / 25% / 10% — sound gets
+   quieter than the system minimum; 100% restores normal. Reopen the
+   player — the level is remembered. Same in the video player
+   (⋮ → Volume), and background play keeps the level.
+3. Video volume swipe: swipe down on the right side past the lowest
+   system step — hint switches to "Player volume X% (extra-low)";
+   swipe up restores to 100% first, then system volume rises.
+4. Volume Boost still works from the same Volume dialog in audio.
+5. Notification: while audio plays in background, tap the
+   notification — audio player opens on the same track/position.
+   Background-play a video, tap its notification — video player
+   opens and picture continues at the same position. No thumbnail
+   in either notification; prev/play-pause/next/Stop all work;
+   swipe-away while paused stops playback.
+6. Stop ⏹️ still stops playback and removes the notification.
+7. Duplicates: only one sleep-timer control (shows countdown when
+   on), one Volume entry, repeat button shows Off/All/One.
+8. Regression: resume, queue, repeat/shuffle, aspect/zoom,
+   background handoff, lyrics, favorites/playlists, seek setting,
+   orientation lock, video info, launch speed, navigation insets,
+   video lock.
+
+## Phone-test checklist (v1.0.2, regression)
 
 1. Launch speed: app opens to Home immediately; storage numbers and
    category counts appear a moment later without freezing.

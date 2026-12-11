@@ -114,6 +114,32 @@ object PlayerStore {
         prefs(context).edit().putInt("volume_boost_db", db.coerceIn(0, 12)).apply()
     }
 
+    /**
+     * Extra-low player volume, 0–100% (default 100 = unchanged).
+     * This scales the player's own output (MediaPlayer.setVolume), so
+     * it goes below Android's lowest system volume step — the inverse
+     * of Volume Boost. Shared by the audio player, the video player
+     * and background/audio-only playback.
+     */
+    fun playerVolumePercent(context: Context): Int =
+        prefs(context).getInt("player_volume_percent", 100).coerceIn(0, 100)
+
+    fun setPlayerVolumePercent(context: Context, percent: Int) {
+        prefs(context).edit()
+            .putInt("player_volume_percent", percent.coerceIn(0, 100)).apply()
+    }
+
+    /**
+     * Amplitude gain for [playerVolumePercent]. A square taper gives
+     * fine control near the bottom (50% ≈ quarter amplitude, 10% ≈
+     * 1% amplitude) instead of everything happening in the last
+     * few percent of a linear slider.
+     */
+    fun playerVolumeGain(percent: Int): Float {
+        val fraction = percent.coerceIn(0, 100) / 100f
+        return fraction * fraction
+    }
+
     fun repeatMode(context: Context): RepeatMode = try {
         RepeatMode.valueOf(prefs(context).getString("repeat_mode", "OFF") ?: "OFF")
     } catch (e: Exception) {

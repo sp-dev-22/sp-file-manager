@@ -253,7 +253,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.2",
+                    "SP File Manager v1.0.3",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -262,30 +262,21 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.2 — SP Player:\n\n" +
-                            "• Resume playback + Continue Watching/" +
-                            "Listening (Home → SP Player)\n" +
-                            "• Video playlist: next/previous, auto-play " +
-                            "next, Play Next / Add to Queue\n" +
-                            "• Repeat (Off/All/One) and Shuffle for " +
-                            "video and audio\n" +
-                            "• Aspect ratio Fit/Fill/Stretch/16:9/4:3 " +
-                            "and pinch zoom\n" +
-                            "• Picture-in-picture video\n" +
-                            "• Background play: video audio keeps playing " +
-                            "with the screen off\n" +
-                            "• Press-and-hold for 2x speed, fine speed " +
-                            "0.25x–3x\n" +
-                            "• Audio speed, volume boost, .lrc lyrics, " +
-                            "Favorites, Recently Played, playlists\n" +
-                            "• Player settings: seek step 5/10/15/30s, " +
-                            "orientation lock, remembered brightness/" +
-                            "speed\n" +
-                            "• Video info: resolution, codec, FPS, " +
-                            "bitrate, audio channels\n" +
-                            "• Faster app launch, smarter calculations " +
-                            "and scan rules (lazy folder scan, cached " +
-                            "counts/sizes, partial-result notes)\n\n" +
+                        "What's New in v1.0.3:\n\n" +
+                            "• Extra-low Volume slider in both " +
+                            "players: go below Android's lowest " +
+                            "volume step (0–100%, remembered). " +
+                            "Video swipe-down keeps going into " +
+                            "extra-low; Volume Boost is in the " +
+                            "same Volume dialog in the audio player\n" +
+                            "• Tapping the playback notification " +
+                            "opens the right player (audio or " +
+                            "video); cleaner modern notification, " +
+                            "no thumbnail\n" +
+                            "• Picture-in-picture button hides " +
+                            "itself on phones without PiP\n" +
+                            "• Duplicate controls merged (one " +
+                            "sleep timer, one Volume entry)\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,

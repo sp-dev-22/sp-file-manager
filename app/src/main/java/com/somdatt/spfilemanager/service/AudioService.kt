@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.graphics.drawable.Icon
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -14,9 +15,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.somdatt.spfilemanager.MainActivity
+import com.somdatt.spfilemanager.R
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.PlayerStore
 import com.somdatt.spfilemanager.data.RepeatMode
@@ -40,6 +41,8 @@ data class AudioState(
     val speed: Float = 1f,
     /** Volume boost in dB, 0–12 (LoudnessEnhancer gain). */
     val volumeBoostDb: Int = 0,
+    /** Extra-low player volume 0–100% (100 = unchanged). */
+    val playerVolumePercent: Int = 100,
     /**
      * True when this service is playing a video file's audio only
      * (background / audio-only mode from the video player). The video
@@ -70,7 +73,11 @@ class AudioService : Service() {
     private val sleepTimerRunnable = Runnable { onSleepTimerExpired() }
     private val savePositionRunnable = object : Runnable {
         override fun run() {
-            if (_state.value.isPlaying) saveResumePosition()
+            if (_state.value.isPlaying) {
+                saveResumePosition()
+                // Keep the notification position / sleep countdown fresh.
+                refreshNotification()
+            }
             handler.postDelayed(this, SAVE_INTERVAL_MS)
         }
     }
@@ -86,6 +93,7 @@ class AudioService : Service() {
             shuffle = PlayerStore.shuffle(this),
             speed = PlayerStore.audioSpeed(this),
             volumeBoostDb = PlayerStore.volumeBoostDb(this),
+            playerVolumePercent = PlayerStore.playerVolumePercent(this),
         )
         handler.postDelayed(savePositionRunnable, SAVE_INTERVAL_MS)
     }
@@ -110,6 +118,8 @@ class AudioService : Service() {
                             EXTRA_SPEED, PlayerStore.audioSpeed(this)
                         ).coerceIn(0.25f, 3f),
                         volumeBoostDb = PlayerStore.volumeBoostDb(this),
+                        playerVolumePercent =
+                            PlayerStore.playerVolumePercent(this),
                         isVideoBackground =
                             intent.getBooleanExtra(EXTRA_IS_VIDEO, false),
                     )
@@ -155,6 +165,13 @@ class AudioService : Service() {
                 PlayerStore.setVolumeBoostDb(this, db)
                 _state.value = _state.value.copy(volumeBoostDb = db)
                 applyVolumeBoost()
+            }
+            ACTION_SET_PLAYER_VOLUME -> {
+                val percent = intent.getIntExtra(EXTRA_PLAYER_VOLUME, 100)
+                    .coerceIn(0, 100)
+                PlayerStore.setPlayerVolumePercent(this, percent)
+                _state.value = _state.value.copy(playerVolumePercent = percent)
+                applyPlayerVolume()
             }
             ACTION_ENQUEUE -> {
                 val paths = intent.getStringArrayListExtra(EXTRA_PATHS)
@@ -241,6 +258,7 @@ class AudioService : Service() {
                 }
                 applySpeed()
                 applyVolumeBoost()
+                applyPlayerVolume()
                 prepared.start()
                 startForegroundWithNotification()
             }
@@ -451,6 +469,21 @@ class AudioService : Service() {
         }
     }
 
+    /**
+     * Extra-low volume: scale this player's own output below Android's
+     * lowest system step. Independent of (and combined with) the
+     * LoudnessEnhancer boost.
+     */
+    private fun applyPlayerVolume() {
+        val mp = player ?: return
+        val gain = PlayerStore.playerVolumeGain(_state.value.playerVolumePercent)
+        try {
+            mp.setVolume(gain, gain)
+        } catch (e: Exception) {
+            // Player in a bad state; next prepared track reapplies it.
+        }
+    }
+
     private fun saveResumePosition() {
         val s = _state.value
         val path = s.currentPath ?: return
@@ -477,6 +510,7 @@ class AudioService : Service() {
             shuffle = PlayerStore.shuffle(this),
             speed = PlayerStore.audioSpeed(this),
             volumeBoostDb = PlayerStore.volumeBoostDb(this),
+            playerVolumePercent = PlayerStore.playerVolumePercent(this),
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -515,9 +549,12 @@ class AudioService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Audio Player",
+            "SP Player",
             NotificationManager.IMPORTANCE_LOW,
-        ).apply { description = "SP File Manager audio playback" }
+        ).apply {
+            description = "SP File Manager audio and background video playback"
+            setShowBadge(false)
+        }
         manager.createNotificationChannel(channel)
     }
 
@@ -531,55 +568,114 @@ class AudioService : Service() {
         )
     }
 
+    /**
+     * Modern media notification, framework-only (no Media3, no extra
+     * dependency): MediaStyle with prev/play-pause/next in the compact
+     * view and Stop in the expanded view, app small icon, transport
+     * category, accent colour. Deliberately NO large icon/thumbnail
+     * (user requirement). Tapping it opens the matching player screen
+     * via [MainActivity] extras; swiping it away while paused stops
+     * playback so no orphan service is left behind.
+     */
     private fun buildNotification(): Notification {
         val s = _state.value
         val openIntent = PendingIntent.getActivity(
             this,
-            0,
+            if (s.isVideoBackground) 10 else 11,
             Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_OPEN_PLAYER, true)
+                putExtra(
+                    MainActivity.EXTRA_OPEN_PLAYER_IS_VIDEO,
+                    s.isVideoBackground,
+                )
+                putExtra(
+                    MainActivity.EXTRA_OPEN_PLAYER_PATH,
+                    s.currentPath ?: "",
+                )
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val durationText = if (s.durationMs > 0) {
-            " • ${Format.duration(s.durationMs.toLong())}"
+        val positionText = if (s.durationMs > 0) {
+            " • ${Format.duration(currentPositionMs().toLong())} / " +
+                Format.duration(s.durationMs.toLong())
         } else ""
-        val sleepText = if (s.sleepTimerEndAtMillis != null) {
-            " • Sleep timer on"
-        } else ""
-        val modeText = if (s.isVideoBackground) {
-            "Video playing in background (audio only)"
-        } else if (s.isPlaying) {
-            "Playing"
-        } else {
-            "Paused"
+        val sleepText = s.sleepTimerEndAtMillis?.let { endAt ->
+            val remainingMs = (endAt - System.currentTimeMillis())
+                .coerceAtLeast(0)
+            val totalSeconds = (remainingMs + 999) / 1000
+            " • Sleep ${totalSeconds / 60}:" +
+                (totalSeconds % 60).toString().padStart(2, '0')
+        } ?: ""
+        val stateText = when {
+            s.isVideoBackground && s.isPlaying -> "Video • Playing in background"
+            s.isVideoBackground -> "Video • Paused"
+            s.isPlaying -> "Playing"
+            else -> "Paused"
         }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+        fun action(iconRes: Int, title: String, actionName: String, code: Int) =
+            Notification.Action.Builder(
+                Icon.createWithResource(this, iconRes),
+                title,
+                servicePendingIntent(actionName, code),
+            ).build()
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sp_player)
             .setContentTitle(s.currentName.ifEmpty { "SP File Manager" })
-            .setContentText(modeText + durationText + sleepText)
+            .setContentText(stateText + positionText + sleepText)
+            .setSubText("SP Player")
             .setContentIntent(openIntent)
+            .setDeleteIntent(servicePendingIntent(ACTION_STOP, 5))
             .setOngoing(s.isPlaying)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(
-                android.R.drawable.ic_media_previous, "Previous",
-                servicePendingIntent(ACTION_PREV, 1)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setColor(0xFF0E7490.toInt())
+            .setStyle(
+                Notification.MediaStyle()
+                    .setShowActionsInCompactView(0, 1, 2)
             )
             .addAction(
-                if (s.isPlaying) android.R.drawable.ic_media_pause
-                else android.R.drawable.ic_media_play,
-                if (s.isPlaying) "Pause" else "Play",
-                servicePendingIntent(ACTION_TOGGLE, 2)
+                action(
+                    android.R.drawable.ic_media_previous,
+                    "Previous", ACTION_PREV, 1,
+                )
             )
             .addAction(
-                android.R.drawable.ic_media_next, "Next",
-                servicePendingIntent(ACTION_NEXT, 3)
+                action(
+                    if (s.isPlaying) android.R.drawable.ic_media_pause
+                    else android.R.drawable.ic_media_play,
+                    if (s.isPlaying) "Pause" else "Play",
+                    ACTION_TOGGLE, 2,
+                )
             )
             .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel, "Stop",
-                servicePendingIntent(ACTION_STOP, 4)
+                action(
+                    android.R.drawable.ic_media_next,
+                    "Next", ACTION_NEXT, 3,
+                )
+            )
+            .addAction(
+                action(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Stop", ACTION_STOP, 4,
+                )
             )
             .build()
+    }
+
+    /** Update the already-posted notification (position/countdown). */
+    private fun refreshNotification() {
+        if (_state.value.currentPath == null) return
+        try {
+            val manager =
+                getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification())
+        } catch (e: Exception) {
+            // Notification permission revoked etc.; playback continues.
+        }
     }
 
     private fun startForegroundWithNotification() {
@@ -617,6 +713,8 @@ class AudioService : Service() {
         const val ACTION_SET_SHUFFLE = "com.somdatt.spfilemanager.AUDIO_SET_SHUFFLE"
         const val ACTION_SET_SPEED = "com.somdatt.spfilemanager.AUDIO_SET_SPEED"
         const val ACTION_SET_BOOST = "com.somdatt.spfilemanager.AUDIO_SET_BOOST"
+        const val ACTION_SET_PLAYER_VOLUME =
+            "com.somdatt.spfilemanager.AUDIO_SET_PLAYER_VOLUME"
         const val ACTION_ENQUEUE = "com.somdatt.spfilemanager.AUDIO_ENQUEUE"
         private const val EXTRA_PATHS = "paths"
         private const val EXTRA_INDEX = "index"
@@ -627,6 +725,7 @@ class AudioService : Service() {
         private const val EXTRA_SHUFFLE = "shuffle"
         private const val EXTRA_SPEED = "speed"
         private const val EXTRA_BOOST_DB = "boost_db"
+        private const val EXTRA_PLAYER_VOLUME = "player_volume"
         private const val EXTRA_PLAY_NEXT = "play_next"
         private const val EXTRA_START_POSITION_MS = "start_position_ms"
         private const val EXTRA_IS_VIDEO = "is_video"
@@ -727,6 +826,18 @@ class AudioService : Service() {
                 Intent(context, AudioService::class.java).apply {
                     action = ACTION_SET_BOOST
                     putExtra(EXTRA_BOOST_DB, db)
+                }
+            )
+        }
+
+        /** Extra-low player volume 0–100%; persisted even if idle. */
+        fun setPlayerVolumePercent(context: Context, percent: Int) {
+            PlayerStore.setPlayerVolumePercent(context, percent)
+            sendWithExtras(
+                context,
+                Intent(context, AudioService::class.java).apply {
+                    action = ACTION_SET_PLAYER_VOLUME
+                    putExtra(EXTRA_PLAYER_VOLUME, percent.coerceIn(0, 100))
                 }
             )
         }

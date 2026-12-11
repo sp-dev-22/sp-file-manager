@@ -1,6 +1,8 @@
 package com.somdatt.spfilemanager
 
 import android.Manifest
+import android.app.AppOpsManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,6 +30,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +58,7 @@ import com.somdatt.spfilemanager.ui.ImageViewerScreen
 import com.somdatt.spfilemanager.ui.PdfViewerScreen
 import com.somdatt.spfilemanager.ui.TextViewerScreen
 import com.somdatt.spfilemanager.ui.VideoPlayerScreen
+import com.somdatt.spfilemanager.service.AudioService
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -74,7 +78,13 @@ class MainActivity : ComponentActivity() {
      */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (!pipAutoEnter) return
+        // Only shrink into PiP where the phone actually has PiP and
+        // the user has not blocked it in system settings. On phones
+        // without PiP (e.g. Android Go devices) this is a no-op and
+        // the video screen does not even show a PiP button.
+        if (!pipAutoEnter || !isPipSupported(this) || !isPipAllowed(this)) {
+            return
+        }
         try {
             val value = (pipAspectWidth.toFloat() /
                 pipAspectHeight.coerceAtLeast(1).toFloat())
@@ -112,10 +122,115 @@ class MainActivity : ComponentActivity() {
 
         /** True while the activity is in picture-in-picture mode. */
         val isInPip: StateFlow<Boolean> = _isInPip
+
+        /** True only on phones that actually have picture-in-picture. */
+        fun isPipSupported(context: Context): Boolean =
+            Build.VERSION.SDK_INT >= 26 &&
+                context.packageManager.hasSystemFeature(
+                    PackageManager.FEATURE_PICTURE_IN_PICTURE
+                )
+
+        /**
+         * True when PiP access for this app is allowed. PiP is a
+         * special-access setting, not a runtime permission: there is
+         * no dialog to request, the user toggles it in system
+         * Settings → Apps → SP File Manager → Picture-in-picture.
+         */
+        fun isPipAllowed(context: Context): Boolean {
+            if (!isPipSupported(context)) return false
+            return try {
+                val appOps = context.getSystemService(AppOpsManager::class.java)
+                    ?: return false
+                val mode = if (Build.VERSION.SDK_INT >= 29) {
+                    appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                        android.os.Process.myUid(),
+                        context.packageName,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                        android.os.Process.myUid(),
+                        context.packageName,
+                    )
+                }
+                mode == AppOpsManager.MODE_ALLOWED
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        // -- Notification tap → open the right player --------------------
+        //
+        // AudioService's notification carries these extras. The full
+        // playlist is read back from AudioService state (same process
+        // while the foreground service lives); the path extra alone is
+        // enough to reopen the right file if that state is gone.
+
+        const val EXTRA_OPEN_PLAYER = "open_player"
+        const val EXTRA_OPEN_PLAYER_IS_VIDEO = "open_player_is_video"
+        const val EXTRA_OPEN_PLAYER_PATH = "open_player_path"
+
+        /** One notification-tap navigation request. [id] makes every
+         *  tap distinct so repeat taps still navigate. */
+        data class PlayerOpenRequest(
+            val id: Long,
+            val isVideo: Boolean,
+            val paths: List<String>,
+            val index: Int,
+        )
+
+        private val _playerOpenRequest =
+            MutableStateFlow<PlayerOpenRequest?>(null)
+        val playerOpenRequest: StateFlow<PlayerOpenRequest?> =
+            _playerOpenRequest
+
+        fun consumePlayerOpenRequest(id: Long) {
+            if (_playerOpenRequest.value?.id == id) {
+                _playerOpenRequest.value = null
+            }
+        }
+
+        private fun handlePlayerOpenIntent(intent: Intent?) {
+            if (intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) != true) {
+                return
+            }
+            val path = intent.getStringExtra(EXTRA_OPEN_PLAYER_PATH)
+                ?.takeIf { it.isNotEmpty() } ?: return
+            val isVideo =
+                intent.getBooleanExtra(EXTRA_OPEN_PLAYER_IS_VIDEO, false)
+            val serviceState = AudioService.state.value
+            val paths: List<String>
+            val index: Int
+            if (serviceState.currentPath == path &&
+                serviceState.playlist.isNotEmpty()
+            ) {
+                paths = serviceState.playlist
+                index = serviceState.index.coerceIn(paths.indices)
+            } else {
+                paths = listOf(path)
+                index = 0
+            }
+            _playerOpenRequest.value = PlayerOpenRequest(
+                id = System.nanoTime(),
+                isVideo = isVideo,
+                paths = paths,
+                index = index,
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePlayerOpenIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Notification tap that cold-started the app.
+        handlePlayerOpenIntent(intent)
         // Edge-to-edge: screens consume system-bar insets via Scaffold
         // (safeDrawing) + navigationBarsPadding on bottom bars, so
         // nothing overlaps the Android navigation bar.
@@ -249,6 +364,34 @@ private fun SpFileManagerApp() {
 
     fun pop() {
         if (stack.size > 1) stack = stack.dropLast(1)
+    }
+
+    // Notification tap: open the audio or video player for the track
+    // the service is playing. If that player is already on top it is
+    // replaced (fresh playlist/index) instead of stacking a duplicate;
+    // the video screen then takes over from background playback at
+    // the exact position, and the audio screen simply shows the live
+    // service state without restarting the track.
+    val playerOpenRequest by MainActivity.playerOpenRequest.collectAsState()
+    LaunchedEffect(playerOpenRequest?.id) {
+        val request = playerOpenRequest ?: return@LaunchedEffect
+        val files = request.paths.map { File(it) }
+        if (files.isNotEmpty()) {
+            val dest: Dest = if (request.isVideo) {
+                Dest.VideoView(files, request.index.coerceIn(files.indices))
+            } else {
+                Dest.AudioView(files, request.index.coerceIn(files.indices))
+            }
+            val top = stack.lastOrNull()
+            val samePlayerOnTop = (request.isVideo && top is Dest.VideoView) ||
+                (!request.isVideo && top is Dest.AudioView)
+            stack = if (samePlayerOnTop) {
+                stack.dropLast(1) + dest
+            } else {
+                stack + dest
+            }
+        }
+        MainActivity.consumePlayerOpenRequest(request.id)
     }
 
     fun navigateToDir(dir: File) {

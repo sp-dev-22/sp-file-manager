@@ -3,9 +3,12 @@ package com.somdatt.spfilemanager.ui
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.provider.Settings
 import android.util.Rational
 import android.graphics.SurfaceTexture
 import android.view.Surface
@@ -67,6 +70,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -233,6 +237,11 @@ fun VideoPlayerScreen(
     var brightness by remember { mutableFloatStateOf(PlayerStore.brightness(context)) }
     var speed by remember { mutableFloatStateOf(PlayerStore.videoSpeed(context)) }
     var aspectMode by remember { mutableStateOf(PlayerStore.aspectMode(context)) }
+    var playerVolumePercent by remember {
+        mutableIntStateOf(PlayerStore.playerVolumePercent(context))
+    }
+    // PiP button only exists on phones that actually have PiP.
+    val pipSupported = remember { MainActivity.isPipSupported(context) }
     var repeatMode by remember { mutableStateOf(PlayerStore.repeatMode(context)) }
     var shuffle by remember { mutableStateOf(PlayerStore.shuffle(context)) }
     var isFavorite by remember(file.absolutePath) {
@@ -245,6 +254,7 @@ fun VideoPlayerScreen(
     var showAspectDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showVolumeDialog by remember { mutableStateOf(false) }
 
     fun saveResume() {
         val mp = mediaPlayer ?: return
@@ -303,6 +313,23 @@ fun VideoPlayerScreen(
         speed = clamped
         PlayerStore.setVideoSpeed(context, clamped)
         if (!holdSpeedActive) applySpeedToPlayer(clamped)
+    }
+
+    fun applyPlayerVolume() {
+        val gain = PlayerStore.playerVolumeGain(playerVolumePercent)
+        try {
+            mediaPlayer?.setVolume(gain, gain)
+        } catch (e: Exception) {
+            // Player not prepared yet; applied again onPrepared.
+        }
+    }
+
+    fun setPlayerVolumePercent(percent: Int) {
+        playerVolumePercent = percent.coerceIn(0, 100)
+        PlayerStore.setPlayerVolumePercent(context, playerVolumePercent)
+        applyPlayerVolume()
+        // Keep a background service (if any) on the same level.
+        AudioService.setPlayerVolumePercent(context, playerVolumePercent)
     }
 
     fun applyFullscreen(on: Boolean) {
@@ -402,6 +429,35 @@ fun VideoPlayerScreen(
 
     fun enterPip() {
         val act = activity ?: return
+        if (!pipSupported) return // Button is hidden; defensive only.
+        if (!MainActivity.isPipAllowed(context)) {
+            // Supported but blocked in system settings: guide the user
+            // there instead of failing silently. PiP has no runtime
+            // permission dialog to request.
+            gestureHint =
+                "Allow Picture-in-picture for SP File Manager, then try again"
+            // The PiP settings action is not a public SDK constant,
+            // so use its string value with an app-details fallback.
+            val pipSettings = Intent(
+                "android.settings.PICTURE_IN_PICTURE_SETTINGS",
+                Uri.parse("package:${context.packageName}"),
+            )
+            try {
+                context.startActivity(pipSettings)
+            } catch (e: Exception) {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                        )
+                    )
+                } catch (e2: Exception) {
+                    // No settings screen opened; hint above explains.
+                }
+            }
+            return
+        }
         try {
             val ratio = if (videoWidth > 0 && videoHeight > 0) {
                 // PiP aspect must stay within Android's allowed range.
@@ -411,11 +467,15 @@ fun VideoPlayerScreen(
             } else {
                 Rational(16, 9)
             }
-            act.enterPictureInPictureMode(
+            val entered = act.enterPictureInPictureMode(
                 PictureInPictureParams.Builder()
                     .setAspectRatio(ratio)
                     .build()
             )
+            if (!entered) {
+                gestureHint =
+                    "Picture-in-picture could not start on this phone"
+            }
         } catch (e: Exception) {
             gestureHint = "Picture-in-picture is not available on this phone"
         }
@@ -548,6 +608,7 @@ fun VideoPlayerScreen(
                     videoHeight = h
                 }
                 applySpeedToPlayer(if (holdSpeedActive) 2f else speed)
+                applyPlayerVolume()
                 if (pendingStartMs > 0) {
                     try {
                         prepared.seekTo(pendingStartMs)
@@ -637,6 +698,17 @@ fun VideoPlayerScreen(
             current = speed,
             onPick = { setSpeed(it) },
             onDismiss = { showSpeedDialog = false },
+        )
+    }
+    if (showVolumeDialog) {
+        VolumeDialog(
+            currentPercent = playerVolumePercent,
+            onPickPercent = { setPlayerVolumePercent(it) },
+            // Boost lives in the audio/background engine; it applies
+            // as soon as background play starts.
+            currentBoostDb = null,
+            onPickBoostDb = {},
+            onDismiss = { showVolumeDialog = false },
         )
     }
     if (showSettingsDialog) {
@@ -804,7 +876,8 @@ fun VideoPlayerScreen(
         // One custom detector so every gesture coexists:
         //  tap = show/hide controls, double-tap left/right = -/+ seek step,
         //  press-and-hold = temporary 2x speed, left vertical swipe =
-        //  brightness, right vertical swipe = volume, two-finger pinch =
+        //  brightness, right vertical swipe = volume (system volume, then
+        //  extra-low player volume below its lowest step), pinch =
         //  zoom (centre-anchored). While locked or in PiP gestures do
         //  nothing. The detector restarts when lock/PiP/seek-step changes
         //  so it always sees current values.
@@ -901,6 +974,14 @@ fun VideoPlayerScreen(
                                                 "Brightness " +
                                                     "${(brightness * 100).toInt()}%"
                                         } else {
+                                            // One volume ladder: swipe up
+                                            // first restores extra-low
+                                            // player volume to 100%, then
+                                            // raises system volume; swipe
+                                            // down lowers system volume to
+                                            // its lowest step, then keeps
+                                            // going into extra-low player
+                                            // volume (5% per step).
                                             volumeAccum += dy
                                             val max = audioManager
                                                 .getStreamMaxVolume(
@@ -911,21 +992,45 @@ fun VideoPlayerScreen(
                                                     AudioManager.STREAM_MUSIC
                                                 )
                                             while (volumeAccum < -40f) {
-                                                current = (current + 1)
-                                                    .coerceIn(0, max)
                                                 volumeAccum += 40f
+                                                if (playerVolumePercent < 100) {
+                                                    setPlayerVolumePercent(
+                                                        (playerVolumePercent + 5)
+                                                            .coerceAtMost(100)
+                                                    )
+                                                    if (current == 0) current = 1
+                                                } else {
+                                                    current = (current + 1)
+                                                        .coerceIn(0, max)
+                                                }
                                             }
                                             while (volumeAccum > 40f) {
-                                                current = (current - 1)
-                                                    .coerceIn(0, max)
                                                 volumeAccum -= 40f
+                                                when {
+                                                    current > 1 -> current -= 1
+                                                    current == 1 &&
+                                                        playerVolumePercent > 0 ->
+                                                        setPlayerVolumePercent(
+                                                            (playerVolumePercent - 5)
+                                                                .coerceAtLeast(0)
+                                                        )
+                                                    current == 1 -> current = 0
+                                                }
                                             }
                                             audioManager.setStreamVolume(
                                                 AudioManager.STREAM_MUSIC,
                                                 current, 0
                                             )
-                                            gestureHint = "Volume " +
-                                                "${current * 100 / max.coerceAtLeast(1)}%"
+                                            gestureHint = if (
+                                                playerVolumePercent < 100
+                                            ) {
+                                                "Player volume " +
+                                                    "$playerVolumePercent% " +
+                                                    "(extra-low)"
+                                            } else {
+                                                "Volume " +
+                                                    "${current * 100 / max.coerceAtLeast(1)}%"
+                                            }
                                         }
                                     }
                                     lastPos = change.position
@@ -1246,12 +1351,14 @@ fun VideoPlayerScreen(
                             tint = Color.White,
                         )
                     }
-                    IconButton(onClick = { enterPip() }) {
-                        Icon(
-                            Icons.Filled.PictureInPictureAlt,
-                            contentDescription = "Picture-in-picture",
-                            tint = Color.White,
-                        )
+                    if (pipSupported) {
+                        IconButton(onClick = { enterPip() }) {
+                            Icon(
+                                Icons.Filled.PictureInPictureAlt,
+                                contentDescription = "Picture-in-picture",
+                                tint = Color.White,
+                            )
+                        }
                     }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
@@ -1324,6 +1431,26 @@ fun VideoPlayerScreen(
                                     } else {
                                         "Shuffle off"
                                     }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Volume: $playerVolumePercent%" +
+                                            if (playerVolumePercent < 100) {
+                                                " (extra-low)"
+                                            } else ""
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.VolumeUp,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showVolumeDialog = true
                                 },
                             )
                             DropdownMenuItem(
@@ -1621,7 +1748,7 @@ fun AudioPlayerScreen(
     var scrubValue by remember { mutableFloatStateOf(0f) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
-    var showBoostDialog by remember { mutableStateOf(false) }
+    var showVolumeDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -1799,11 +1926,15 @@ fun AudioPlayerScreen(
             onDismiss = { showSpeedDialog = false },
         )
     }
-    if (showBoostDialog) {
-        VolumeBoostDialog(
-            currentDb = state.volumeBoostDb,
-            onPick = { AudioService.setVolumeBoostDb(context, it) },
-            onDismiss = { showBoostDialog = false },
+    if (showVolumeDialog) {
+        VolumeDialog(
+            currentPercent = state.playerVolumePercent,
+            onPickPercent = {
+                AudioService.setPlayerVolumePercent(context, it)
+            },
+            currentBoostDb = state.volumeBoostDb,
+            onPickBoostDb = { AudioService.setVolumeBoostDb(context, it) },
+            onDismiss = { showVolumeDialog = false },
         )
     }
     if (showSettingsDialog) {
@@ -1871,17 +2002,6 @@ fun AudioPlayerScreen(
                         Icon(
                             Icons.Filled.Settings,
                             contentDescription = "Player settings",
-                        )
-                    }
-                    IconButton(onClick = { showSleepDialog = true }) {
-                        Icon(
-                            Icons.Filled.Bedtime,
-                            contentDescription = "Sleep timer",
-                            tint = if (sleepRemainingMs != null) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
                         )
                     }
                 },
@@ -2089,7 +2209,7 @@ fun AudioPlayerScreen(
                         },
                     )
                 }
-                IconButton(onClick = {
+                TextButton(onClick = {
                     AudioService.setRepeatMode(
                         context, nextRepeatMode(state.repeatMode)
                     )
@@ -2107,6 +2227,12 @@ fun AudioPlayerScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(
+                        repeatLabel(state.repeatMode),
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
                 TextButton(onClick = { showSpeedDialog = true }) {
@@ -2115,12 +2241,18 @@ fun AudioPlayerScreen(
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
-                TextButton(onClick = { showBoostDialog = true }) {
+                TextButton(onClick = { showVolumeDialog = true }) {
                     Text(
-                        if (state.volumeBoostDb > 0) {
-                            "Boost +${state.volumeBoostDb}dB"
-                        } else {
-                            "Boost"
+                        when {
+                            state.playerVolumePercent < 100 &&
+                                state.volumeBoostDb > 0 ->
+                                "Vol ${state.playerVolumePercent}% " +
+                                    "+${state.volumeBoostDb}dB"
+                            state.playerVolumePercent < 100 ->
+                                "Vol ${state.playerVolumePercent}%"
+                            state.volumeBoostDb > 0 ->
+                                "Vol +${state.volumeBoostDb}dB"
+                            else -> "Volume"
                         },
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -2145,18 +2277,18 @@ fun AudioPlayerScreen(
                     Icon(Icons.Filled.Stop, contentDescription = "Stop")
                 }
             }
-            Text(
-                "Repeat ${repeatLabel(state.repeatMode)}" +
-                    if (state.shuffle) " • Shuffle on" else "",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
+            // The one sleep-timer control (merged in v1.0.3: the old
+            // top-bar icon duplicated this button).
             TextButton(onClick = { showSleepDialog = true }) {
                 Icon(
                     Icons.Filled.Bedtime,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
+                    tint = if (sleepRemainingMs != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(

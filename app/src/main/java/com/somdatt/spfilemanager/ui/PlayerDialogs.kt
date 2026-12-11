@@ -87,36 +87,97 @@ fun SpeedDialog(
     )
 }
 
-/** Volume-boost picker (0 to +12 dB). No equalizer / bass boost by design. */
+/**
+ * The one volume UI for both players (v1.0.3 merge — no competing
+ * dialogs):
+ *  - Player volume 0–100%: extra-low volume below Android's lowest
+ *    system step (inverse of boost), persisted, 100% = unchanged.
+ *  - Volume boost 0 to +12 dB (audio/background only; pass
+ *    [currentBoostDb] = null to hide that section, e.g. in the video
+ *    player where boost applies once background play starts).
+ * No equalizer / bass boost by design.
+ */
 @Composable
-fun VolumeBoostDialog(
-    currentDb: Int,
-    onPick: (Int) -> Unit,
+fun VolumeDialog(
+    currentPercent: Int,
+    onPickPercent: (Int) -> Unit,
+    currentBoostDb: Int?,
+    onPickBoostDb: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var value by remember(currentDb) { mutableFloatStateOf(currentDb.toFloat()) }
+    var percent by remember(currentPercent) {
+        mutableFloatStateOf(currentPercent.toFloat())
+    }
+    var boost by remember(currentBoostDb) {
+        mutableFloatStateOf((currentBoostDb ?: 0).toFloat())
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Volume boost", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("Volume", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    if (value.toInt() == 0) "Off" else "+${value.toInt()} dB",
-                    style = MaterialTheme.typography.headlineSmall,
+                    "Player volume: ${percent.toInt()}%",
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 Slider(
-                    value = value,
-                    onValueChange = { value = it },
-                    onValueChangeFinished = { onPick(value.toInt()) },
-                    valueRange = 0f..12f,
-                    steps = 11,
+                    value = percent,
+                    onValueChange = {
+                        percent = it
+                        // Live-apply so the user hears the level while
+                        // sliding; persistence happens in the callback.
+                        onPickPercent(it.toInt())
+                    },
+                    valueRange = 0f..100f,
+                    steps = 99, // 1% steps, fine near the bottom
                 )
+                Row(Modifier.fillMaxWidth()) {
+                    listOf(10, 25, 50, 100).forEach { preset ->
+                        TextButton(
+                            onClick = {
+                                percent = preset.toFloat()
+                                onPickPercent(preset)
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                "$preset%",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
                 Text(
-                    "Makes quiet audio louder. High boost can distort " +
-                        "the sound or damage hearing at full volume.",
+                    "Below 100% makes the player quieter than Android's " +
+                        "lowest volume step. 100% is normal volume.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (currentBoostDb != null) {
+                    Spacer(Modifier.size(16.dp))
+                    Text(
+                        "Volume boost: " +
+                            if (boost.toInt() == 0) {
+                                "Off"
+                            } else {
+                                "+${boost.toInt()} dB"
+                            },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Slider(
+                        value = boost,
+                        onValueChange = { boost = it },
+                        onValueChangeFinished = { onPickBoostDb(boost.toInt()) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                    )
+                    Text(
+                        "Makes quiet audio louder. High boost can distort " +
+                            "the sound or damage hearing at full volume.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         confirmButton = {
