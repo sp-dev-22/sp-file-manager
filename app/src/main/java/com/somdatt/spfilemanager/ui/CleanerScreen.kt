@@ -18,6 +18,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
@@ -26,6 +32,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,10 +76,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class CleanerTab(val title: String) {
-    EMPTY("Empty Folders"),
-    DUPLICATES("Duplicates"),
-    LARGE("Large Files"),
+private enum class CleanerTab(
+    val title: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+) {
+    EMPTY("Empty Folders", Icons.Filled.FolderOff),
+    DUPLICATES("Duplicates", Icons.Filled.ContentCopy),
+    LARGE("Large Files", Icons.Filled.Storage),
 }
 
 /**
@@ -352,15 +363,19 @@ fun CleanerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        Button(
+                        FilledIconButton(
                             onClick = { requestDeleteCurrent() },
                             enabled = selectedCount > 0 && !busy,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor =
+                                    MaterialTheme.colorScheme.error,
+                                contentColor =
+                                    MaterialTheme.colorScheme.onError,
+                            ),
                         ) {
-                            Icon(Icons.Filled.Delete, contentDescription = null)
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                "Delete selected",
-                                style = MaterialTheme.typography.labelLarge,
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = "Delete selected",
                             )
                         }
                     }
@@ -379,6 +394,9 @@ fun CleanerScreen(
                     Tab(
                         selected = tab == entry,
                         onClick = { tab = entry },
+                        icon = {
+                            Icon(entry.icon, contentDescription = null)
+                        },
                         text = {
                             Text(
                                 entry.title,
@@ -712,8 +730,12 @@ fun CleanerScreen(
                 )
             },
             text = {
+                // Cleaner deletes permanently (not via Recycle Bin)
+                // so the freed-space promise is real.
                 Text(
-                    confirmText,
+                    confirmText +
+                        "\n\nCleaner deletes permanently — items " +
+                        "do not go to the Recycle Bin.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -812,9 +834,22 @@ private fun CleanerHeader(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onSelectAll) {
-                Text(selectAllLabel, style = MaterialTheme.typography.labelLarge)
+            IconButton(onClick = onSelectAll) {
+                Icon(
+                    when (selectAllLabel) {
+                        "Clear selection" -> Icons.Filled.Deselect
+                        "Reset selection" -> Icons.Filled.RestartAlt
+                        else -> Icons.Filled.SelectAll
+                    },
+                    contentDescription = selectAllLabel,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
+            Text(
+                selectAllLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

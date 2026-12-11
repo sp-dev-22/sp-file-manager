@@ -19,6 +19,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -42,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.CategoryKind
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
@@ -57,6 +67,9 @@ import com.somdatt.spfilemanager.ui.PlayerLibraryScreen
 import com.somdatt.spfilemanager.ui.ImageViewerScreen
 import com.somdatt.spfilemanager.ui.PdfViewerScreen
 import com.somdatt.spfilemanager.ui.TextViewerScreen
+import com.somdatt.spfilemanager.ui.TrashScreen
+import com.somdatt.spfilemanager.ui.VaultAuthDialog
+import com.somdatt.spfilemanager.ui.VaultScreen
 import com.somdatt.spfilemanager.ui.VideoPlayerScreen
 import com.somdatt.spfilemanager.service.AudioService
 import java.io.File
@@ -301,6 +314,8 @@ private sealed interface Dest {
     data class AudioView(val files: List<File>, val index: Int) : Dest
     data class PdfView(val file: File) : Dest
     data class TextView(val file: File) : Dest
+    data object TrashDest : Dest
+    data object VaultDest : Dest
 }
 
 @Composable
@@ -311,6 +326,13 @@ private fun SpFileManagerApp() {
     var clipboard by remember { mutableStateOf<ClipboardState?>(null) }
     var permissionRefresh by remember { mutableIntStateOf(0) }
     var unknownFile by remember { mutableStateOf<File?>(null) }
+    var showHidden by remember {
+        mutableStateOf(AppPrefs.showHidden(context))
+    }
+    var recycleBinEnabled by remember {
+        mutableStateOf(AppPrefs.recycleBinEnabled(context))
+    }
+    var vaultAuthOpen by remember { mutableStateOf(false) }
 
     // Launch-time rule: the first frame must not wait on StorageManager /
     // StatFs / canonicalPath. Start from a cheap placeholder (primary
@@ -516,6 +538,18 @@ private fun SpFileManagerApp() {
             onOpenCategory = { push(Dest.Category(it)) },
             onOpenCleaner = { push(Dest.CleanerDest) },
             onOpenPlayerLibrary = { push(Dest.PlayerLibrary) },
+            showHidden = showHidden,
+            onShowHiddenChange = {
+                showHidden = it
+                AppPrefs.setShowHidden(context, it)
+            },
+            recycleBinEnabled = recycleBinEnabled,
+            onRecycleBinChange = {
+                recycleBinEnabled = it
+                AppPrefs.setRecycleBinEnabled(context, it)
+            },
+            onOpenTrash = { push(Dest.TrashDest) },
+            onVaultTrigger = { vaultAuthOpen = true },
         )
 
         is Dest.Browse -> FileListScreen(
@@ -527,6 +561,7 @@ private fun SpFileManagerApp() {
                 Scanner.listDirCached(
                     dest.dir,
                     forceRefresh = force,
+                    showHidden = showHidden,
                     shouldContinue = { job.isActive },
                 )
             },
@@ -536,6 +571,13 @@ private fun SpFileManagerApp() {
             onBreadcrumb = { navigateToDir(it) },
             onOpenFile = { file, siblings -> openFile(file, siblings) },
             onBack = { pop() },
+            showHidden = showHidden,
+            onToggleHidden = {
+                showHidden = !showHidden
+                AppPrefs.setShowHidden(context, showHidden)
+            },
+            roots = roots,
+            onVaultTrigger = { vaultAuthOpen = true },
         )
 
         is Dest.Category -> FileListScreen(
@@ -556,6 +598,13 @@ private fun SpFileManagerApp() {
             onBreadcrumb = { navigateToDir(it) },
             onOpenFile = { file, siblings -> openFile(file, siblings) },
             onBack = { pop() },
+            showHidden = showHidden,
+            onToggleHidden = {
+                showHidden = !showHidden
+                AppPrefs.setShowHidden(context, showHidden)
+            },
+            roots = roots,
+            onVaultTrigger = { vaultAuthOpen = true },
         )
 
         Dest.CleanerDest -> CleanerScreen(
@@ -596,6 +645,28 @@ private fun SpFileManagerApp() {
             file = dest.file,
             onBack = { pop() },
         )
+
+        Dest.TrashDest -> TrashScreen(
+            roots = roots,
+            onBack = { pop() },
+        )
+
+        Dest.VaultDest -> VaultScreen(
+            onBack = { pop() },
+            onOpenFile = { file, siblings -> openFile(file, siblings) },
+        )
+    }
+
+    if (vaultAuthOpen) {
+        VaultAuthDialog(
+            onUnlocked = {
+                vaultAuthOpen = false
+                if (stack.lastOrNull() !is Dest.VaultDest) {
+                    push(Dest.VaultDest)
+                }
+            },
+            onDismiss = { vaultAuthOpen = false },
+        )
     }
 
     unknownFile?.let { file ->
@@ -621,19 +692,43 @@ private fun SpFileManagerApp() {
                     TextButton(onClick = {
                         unknownFile = null
                         FileOps.installApk(context, file)
-                    }) { Text("Install") }
+                    }) {
+                        Icon(
+                            Icons.Filled.Android,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Install")
+                    }
                 } else {
                     TextButton(onClick = {
                         unknownFile = null
                         FileOps.openWith(context, file)
-                    }) { Text("Open with") }
+                    }) {
+                        Icon(
+                            Icons.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Open with")
+                    }
                 }
             },
             dismissButton = {
                 TextButton(onClick = {
                     unknownFile = null
                     FileOps.share(context, listOf(file))
-                }) { Text("Share") }
+                }) {
+                    Icon(
+                        Icons.Filled.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Share")
+                }
             },
         )
     }

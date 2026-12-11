@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.WrapText
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -1101,6 +1103,13 @@ fun TextViewerScreen(file: File, onBack: () -> Unit) {
                     selected = wrap,
                     onClick = { wrap = !wrap },
                     enabled = !editing,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.WrapText,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     label = {
                         Text("Wrap", style = MaterialTheme.typography.labelLarge)
                     },
@@ -1109,6 +1118,13 @@ fun TextViewerScreen(file: File, onBack: () -> Unit) {
                     selected = showLineNumbers,
                     onClick = { showLineNumbers = !showLineNumbers },
                     enabled = !editing,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Filled.FormatListNumbered,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     label = {
                         Text("Lines", style = MaterialTheme.typography.labelLarge)
                     },

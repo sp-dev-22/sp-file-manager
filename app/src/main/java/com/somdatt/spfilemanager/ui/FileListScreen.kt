@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,7 +32,29 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Unarchive
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -47,6 +71,8 @@ import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -54,7 +80,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,6 +111,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.FileEntry
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
@@ -95,10 +122,15 @@ import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.PlayerStore
 import com.somdatt.spfilemanager.data.ScanOutcome
 import com.somdatt.spfilemanager.data.Scanner
+import com.somdatt.spfilemanager.data.Trash
+import com.somdatt.spfilemanager.data.Vault
+import com.somdatt.spfilemanager.data.VaultTrigger
+import com.somdatt.spfilemanager.data.ZipOps
 import com.somdatt.spfilemanager.data.Thumbnails
 import com.somdatt.spfilemanager.service.AudioService
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -123,6 +155,10 @@ fun FileListScreen(
     onBreadcrumb: (File) -> Unit,
     onOpenFile: (File, List<File>) -> Unit,
     onBack: () -> Unit,
+    showHidden: Boolean = false,
+    onToggleHidden: () -> Unit = {},
+    roots: List<File> = emptyList(),
+    onVaultTrigger: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -153,6 +189,10 @@ fun FileListScreen(
     var deleteTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
     var detailsTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showNewFolder by remember { mutableStateOf(false) }
+    var compressTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
+    var zipTarget by remember { mutableStateOf<FileEntry?>(null) }
+    val opCancelled = remember { AtomicBoolean(false) }
+    var progressCancellable by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
     var progressActive by remember { mutableStateOf(false) }
@@ -160,7 +200,7 @@ fun FileListScreen(
     // Keyed on refresh/browse/title only: recomposition never restarts
     // the scan, and leaving the screen cancels it (loadFiles receives
     // a shouldContinue tied to this coroutine).
-    LaunchedEffect(refreshKey, browseDir?.absolutePath, title) {
+    LaunchedEffect(refreshKey, browseDir?.absolutePath, title, showHidden) {
         loading = true
         val outcome = withContext(Dispatchers.IO) {
             loadFiles(refreshKey > 0)
@@ -170,7 +210,18 @@ fun FileListScreen(
         loading = false
     }
 
-    LaunchedEffect(query, searchActive, browseDir?.absolutePath) {
+    LaunchedEffect(query, searchActive, browseDir?.absolutePath, showHidden) {
+        // Secret-word vault trigger: exact word opens the Vault.
+        if (searchActive && query.isNotEmpty() &&
+            AppPrefs.vaultTrigger(context) == VaultTrigger.SECRET_WORD &&
+            AppPrefs.vaultSecretWord(context).isNotEmpty() &&
+            query == AppPrefs.vaultSecretWord(context)
+        ) {
+            query = ""
+            searchActive = false
+            onVaultTrigger()
+            return@LaunchedEffect
+        }
         if (!searchActive || query.isBlank()) {
             searchResults = null
             searching = false
@@ -182,7 +233,7 @@ fun FileListScreen(
         val outcome = withContext(Dispatchers.IO) {
             if (browseDir != null) {
                 val job = currentCoroutineContext()
-                Scanner.searchOutcome(browseDir, q) { job.isActive }
+                Scanner.searchOutcome(browseDir, q, showHidden) { job.isActive }
             } else {
                 val needle = q.lowercase(Locale.ROOT)
                 ScanOutcome(
@@ -245,9 +296,12 @@ fun FileListScreen(
         total: Int,
         block: ((OpProgress) -> Unit) -> String,
         after: () -> Unit = {},
+        cancellable: Boolean = false,
     ) {
         if (busy) return
         busy = true
+        opCancelled.set(false)
+        progressCancellable = cancellable
         progressActive = true
         progress = OpProgress(verb, 0, total, 0, "")
         scope.launch {
@@ -259,6 +313,7 @@ fun FileListScreen(
                 }
             }
             progressActive = false
+            progressCancellable = false
             progress = null
             busy = false
             Scanner.invalidateCaches()
@@ -271,6 +326,8 @@ fun FileListScreen(
     fun openEntry(entry: FileEntry) {
         if (entry.isDirectory) {
             onOpenDir(entry.file)
+        } else if (ZipOps.isZip(entry.file)) {
+            zipTarget = entry
         } else {
             // Sibling list for the viewers: same kind only, converted to
             // File at open time (never during composition).
@@ -305,6 +362,43 @@ fun FileListScreen(
             }
         }
         scope.launch { snackbar.showSnackbar(message) }
+    }
+
+    fun moveSelectionToVault(entries: List<FileEntry>) {
+        if (entries.isEmpty()) return
+        runProgressOp(
+            verb = "Moving to Vault",
+            total = entries.size,
+            block = { onProgress ->
+                Vault.moveIn(context, entries.map { it.file }, onProgress)
+                    .message
+            },
+            after = { clearSelection() },
+        )
+    }
+
+    fun extractZip(entry: FileEntry, toNewFolder: Boolean) {
+        val parent = browseDir ?: entry.file.parentFile ?: return
+        val dest = if (toNewFolder) {
+            FileOps.uniqueTarget(
+                parent,
+                entry.name.removeSuffix(".zip").removeSuffix(".ZIP")
+                    .ifEmpty { "Extracted" },
+            )
+        } else {
+            parent
+        }
+        runProgressOp(
+            verb = "Extracting",
+            total = 0, // ZipOps reports the real entry total
+            block = { onProgress ->
+                ZipOps.extract(
+                    entry.file, dest, onProgress,
+                    isCancelled = { opCancelled.get() },
+                ).message
+            },
+            cancellable = true,
+        )
     }
 
     Scaffold(
@@ -368,6 +462,11 @@ fun FileListScreen(
                         if (sel.size == 1) detailsTarget = sel.first()
                     },
                     canRenameOrDetails = selected.size == 1,
+                    onCompress = {
+                        val sel = selectedEntries()
+                        if (sel.isNotEmpty()) compressTargets = sel
+                    },
+                    onVault = { moveSelectionToVault(selectedEntries()) },
                 )
             } else {
                 NormalTopBar(
@@ -387,6 +486,8 @@ fun FileListScreen(
                     onNewFolder = { showNewFolder = true },
                     onRefresh = { refreshKey++ },
                     onSelectMode = { selectionMode = true },
+                    showHidden = showHidden,
+                    onToggleHidden = onToggleHidden,
                 )
             }
         },
@@ -395,12 +496,15 @@ fun FileListScreen(
         },
         floatingActionButton = {
             if (browseDir != null && !selectionMode) {
-                ExtendedFloatingActionButton(
+                FloatingActionButton(
                     onClick = { showNewFolder = true },
                     modifier = Modifier.navigationBarsPadding(),
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text("New Folder") },
-                )
+                ) {
+                    Icon(
+                        Icons.Filled.CreateNewFolder,
+                        contentDescription = "New Folder",
+                    )
+                }
             }
         },
         bottomBar = {
@@ -582,6 +686,11 @@ fun FileListScreen(
                                         }
                                         RowAction.RENAME -> renameTarget = entry
                                         RowAction.DELETE -> deleteTargets = listOf(entry)
+                                        RowAction.COMPRESS ->
+                                            compressTargets = listOf(entry)
+                                        RowAction.EXTRACT -> zipTarget = entry
+                                        RowAction.VAULT ->
+                                            moveSelectionToVault(listOf(entry))
                                         RowAction.DETAILS -> detailsTarget = entry
                                         RowAction.PLAY_NEXT ->
                                             queueFile(entry, playNext = true)
@@ -649,6 +758,21 @@ fun FileListScreen(
                 }
             },
             confirmButton = {},
+            dismissButton = if (progressCancellable) {
+                {
+                    TextButton(onClick = { opCancelled.set(true) }) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("Cancel")
+                    }
+                }
+            } else {
+                null
+            },
         )
     }
 
@@ -679,16 +803,38 @@ fun FileListScreen(
     }
 
     deleteTargets?.let { targets ->
+        val recycleOn = AppPrefs.recycleBinEnabled(context)
         AlertDialog(
             onDismissRequest = { deleteTargets = null },
             title = {
-                Text("Delete?", style = MaterialTheme.typography.titleLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (recycleOn) {
+                            Icons.Filled.RestoreFromTrash
+                        } else {
+                            Icons.Filled.Delete
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        if (recycleOn) "Move to Recycle Bin?" else "Delete?",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
             },
             text = {
                 Column {
                     Text(
-                        "${targets.size} item(s) will be deleted permanently. " +
-                            "This cannot be undone.",
+                        if (recycleOn) {
+                            "${targets.size} item(s) will move to the " +
+                                "Recycle Bin. You can restore them " +
+                                "within 30 days."
+                        } else {
+                            "${targets.size} item(s) will be deleted " +
+                                "permanently. This cannot be undone."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(Modifier.size(8.dp))
@@ -706,26 +852,332 @@ fun FileListScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    if (recycleOn) {
+                        Spacer(Modifier.size(8.dp))
+                        TextButton(onClick = {
+                            val toDelete = targets.map { it.file }
+                            deleteTargets = null
+                            runProgressOp(
+                                verb = "Deleting",
+                                total = toDelete.size,
+                                block = { onProgress ->
+                                    FileOps.delete(toDelete, onProgress)
+                                        .message
+                                },
+                                after = { clearSelection() },
+                            )
+                        }) {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                "Delete permanently instead",
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
                     val toDelete = targets.map { it.file }
                     deleteTargets = null
-                    runProgressOp(
-                        verb = "Deleting",
-                        total = toDelete.size,
-                        block = { onProgress ->
-                            FileOps.delete(toDelete, onProgress).message
-                        },
-                        after = { clearSelection() },
-                    )
+                    if (recycleOn) {
+                        runProgressOp(
+                            verb = "Moving to Recycle Bin",
+                            total = toDelete.size,
+                            block = { onProgress ->
+                                Trash.moveToTrash(
+                                    toDelete, roots, onProgress
+                                ).message
+                            },
+                            after = { clearSelection() },
+                        )
+                    } else {
+                        runProgressOp(
+                            verb = "Deleting",
+                            total = toDelete.size,
+                            block = { onProgress ->
+                                FileOps.delete(toDelete, onProgress).message
+                            },
+                            after = { clearSelection() },
+                        )
+                    }
                 }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Icon(
+                        if (recycleOn) {
+                            Icons.Filled.RestoreFromTrash
+                        } else {
+                            Icons.Filled.Delete
+                        },
+                        contentDescription = null,
+                        tint = if (recycleOn) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        if (recycleOn) "Move to Bin" else "Delete",
+                        color = if (recycleOn) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTargets = null }) { Text("Cancel") }
+                TextButton(onClick = { deleteTargets = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    compressTargets?.let { targets ->
+        var zipName by remember(targets) {
+            mutableStateOf(
+                if (targets.size == 1) {
+                    targets.first().name.substringBeforeLast('.')
+                } else {
+                    "Archive"
+                }
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { compressTargets = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.FolderZip,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        "Compress to ZIP",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${targets.size} item(s) will be zipped in " +
+                            "this folder.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = zipName,
+                        onValueChange = { zipName = it },
+                        singleLine = true,
+                        label = { Text("ZIP name") },
+                        suffix = { Text(".zip") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val dest = browseDir
+                            ?: targets.first().file.parentFile
+                        compressTargets = null
+                        if (dest != null) {
+                            runProgressOp(
+                                verb = "Zipping",
+                                total = targets.size,
+                                block = { onProgress ->
+                                    ZipOps.compress(
+                                        targets.map { it.file },
+                                        dest,
+                                        zipName,
+                                        onProgress,
+                                        isCancelled = { opCancelled.get() },
+                                    ).message
+                                },
+                                after = { clearSelection() },
+                                cancellable = true,
+                            )
+                        }
+                    },
+                    enabled = zipName.isNotBlank(),
+                ) {
+                    Icon(
+                        Icons.Filled.FolderZip,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("Compress")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { compressTargets = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    zipTarget?.let { entry ->
+        val preview by produceState<List<com.somdatt.spfilemanager.data.ZipEntryInfo>?>(
+            null, entry.path
+        ) {
+            value = withContext(Dispatchers.IO) {
+                ZipOps.preview(entry.file)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { zipTarget = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.FolderZip,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        entry.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            text = {
+                Column {
+                    val list = preview
+                    when {
+                        list == null -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Spacer(Modifier.size(10.dp))
+                            Text("Reading ZIP contents…")
+                        }
+                        list.isEmpty() -> Text(
+                            "This ZIP is empty or could not be read.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        else -> {
+                            Text(
+                                "${list.size} item(s) inside" +
+                                    if (list.size >= 500) {
+                                        " (first 500 shown)"
+                                    } else {
+                                        ""
+                                    },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            LazyColumn(Modifier.height(240.dp)) {
+                                itemsIndexed(list, key = { index, _ -> index }) { _, zipEntry ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            if (zipEntry.isDirectory) {
+                                                Icons.Filled.Folder
+                                            } else {
+                                                Icons.Filled.InsertDriveFile
+                                            },
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MaterialTheme.colorScheme
+                                                .primary,
+                                        )
+                                        Spacer(Modifier.size(8.dp))
+                                        Text(
+                                            zipEntry.name,
+                                            style = MaterialTheme.typography
+                                                .bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (!zipEntry.isDirectory) {
+                                            Text(
+                                                Format.size(
+                                                    zipEntry.sizeBytes
+                                                ),
+                                                style = MaterialTheme
+                                                    .typography.bodySmall,
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.size(8.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        zipTarget = null
+                                        extractZip(entry, toNewFolder = false)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Unarchive,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("Extract here")
+                                }
+                                Button(
+                                    onClick = {
+                                        zipTarget = null
+                                        extractZip(entry, toNewFolder = true)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(Modifier.size(6.dp))
+                                    Text("New folder")
+                                }
+                            }
+                            Text(
+                                "Existing files are never overwritten — " +
+                                    "extracted copies get a new name.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { zipTarget = null }) {
+                    Text("Close")
+                }
             },
         )
     }
@@ -763,6 +1215,8 @@ private fun NormalTopBar(
     onNewFolder: () -> Unit,
     onRefresh: () -> Unit,
     onSelectMode: () -> Unit,
+    showHidden: Boolean = false,
+    onToggleHidden: () -> Unit = {},
 ) {
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -803,6 +1257,29 @@ private fun NormalTopBar(
                                     } else ""
                                 )
                             },
+                            leadingIcon = {
+                                Icon(
+                                    when (field) {
+                                        SortField.NAME ->
+                                            Icons.Filled.SortByAlpha
+                                        SortField.DATE ->
+                                            Icons.Filled.DateRange
+                                        SortField.SIZE ->
+                                            Icons.Filled.DataUsage
+                                    },
+                                    contentDescription = null,
+                                )
+                            },
+                            trailingIcon = if (sortField == field) {
+                                {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             onClick = {
                                 sortMenu = false
                                 onSort(field)
@@ -819,15 +1296,55 @@ private fun NormalTopBar(
                     if (showNewFolder) {
                         DropdownMenuItem(
                             text = { Text("New Folder") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.CreateNewFolder,
+                                    contentDescription = null,
+                                )
+                            },
                             onClick = { moreMenu = false; onNewFolder() },
                         )
                     }
                     DropdownMenuItem(
                         text = { Text("Select items") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Checklist,
+                                contentDescription = null,
+                            )
+                        },
                         onClick = { moreMenu = false; onSelectMode() },
                     )
                     DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (showHidden) {
+                                    "Hide hidden files"
+                                } else {
+                                    "Show hidden files"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (showHidden) {
+                                    Icons.Filled.VisibilityOff
+                                } else {
+                                    Icons.Filled.Visibility
+                                },
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = { moreMenu = false; onToggleHidden() },
+                    )
+                    DropdownMenuItem(
                         text = { Text("Refresh") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Refresh,
+                                contentDescription = null,
+                            )
+                        },
                         onClick = { moreMenu = false; onRefresh() },
                     )
                 }
@@ -849,6 +1366,8 @@ private fun SelectionTopBar(
     onSelectAll: () -> Unit,
     onRename: () -> Unit,
     onDetails: () -> Unit,
+    onCompress: () -> Unit = {},
+    onVault: () -> Unit = {},
 ) {
     var moreMenu by remember { mutableStateOf(false) }
     TopAppBar(
@@ -883,15 +1402,53 @@ private fun SelectionTopBar(
                 DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                     DropdownMenuItem(
                         text = { Text("Select all") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.SelectAll,
+                                contentDescription = null,
+                            )
+                        },
                         onClick = { moreMenu = false; onSelectAll() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Compress to ZIP") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.FolderZip,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = { moreMenu = false; onCompress() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Move to Vault") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = { moreMenu = false; onVault() },
                     )
                     if (canRenameOrDetails) {
                         DropdownMenuItem(
                             text = { Text("Rename") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Edit,
+                                    contentDescription = null,
+                                )
+                            },
                             onClick = { moreMenu = false; onRename() },
                         )
                         DropdownMenuItem(
                             text = { Text("Details") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Info,
+                                    contentDescription = null,
+                                )
+                            },
                             onClick = { moreMenu = false; onDetails() },
                         )
                     }
@@ -967,9 +1524,18 @@ private fun PasteBar(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            TextButton(onClick = onCancel, enabled = !busy) { Text("Cancel") }
-            TextButton(onClick = onPaste, enabled = !busy) {
-                Text(if (busy) "Working…" else "Paste here")
+            IconButton(onClick = onCancel, enabled = !busy) {
+                Icon(Icons.Filled.Close, contentDescription = "Cancel paste")
+            }
+            IconButton(onClick = onPaste, enabled = !busy) {
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(24.dp))
+                } else {
+                    Icon(
+                        Icons.Filled.ContentPaste,
+                        contentDescription = "Paste here",
+                    )
+                }
             }
         }
     }
@@ -982,6 +1548,7 @@ private fun PasteBar(
 private enum class RowAction {
     OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS,
     PLAY_NEXT, ADD_QUEUE, ADD_PLAYLIST, FAVORITE,
+    COMPRESS, EXTRACT, VAULT,
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1053,6 +1620,11 @@ private fun FileRow(
                             add(RowAction.ADD_PLAYLIST to "Add to Playlist")
                             add(RowAction.FAVORITE to "Add / remove Favorite")
                         }
+                        if (!entry.isDirectory && ZipOps.isZip(entry.file)) {
+                            add(RowAction.EXTRACT to "Extract ZIP")
+                        }
+                        add(RowAction.COMPRESS to "Compress to ZIP")
+                        add(RowAction.VAULT to "Move to Vault")
                         add(RowAction.SHARE to "Share")
                         add(RowAction.COPY to "Copy")
                         add(RowAction.MOVE to "Move")
@@ -1070,6 +1642,46 @@ private fun FileRow(
                                         MaterialTheme.colorScheme.error
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
+                                    },
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    when (action) {
+                                        RowAction.OPEN ->
+                                            Icons.Filled.FolderOpen
+                                        RowAction.PLAY_NEXT ->
+                                            Icons.Filled.SkipNext
+                                        RowAction.ADD_QUEUE ->
+                                            Icons.Filled.QueueMusic
+                                        RowAction.ADD_PLAYLIST ->
+                                            Icons.Filled.PlaylistAdd
+                                        RowAction.FAVORITE ->
+                                            Icons.Filled.Favorite
+                                        RowAction.SHARE ->
+                                            Icons.Filled.Share
+                                        RowAction.COPY ->
+                                            Icons.Filled.ContentCopy
+                                        RowAction.MOVE ->
+                                            Icons.Filled.DriveFileMove
+                                        RowAction.RENAME ->
+                                            Icons.Filled.Edit
+                                        RowAction.DETAILS ->
+                                            Icons.Filled.Info
+                                        RowAction.DELETE ->
+                                            Icons.Filled.Delete
+                                        RowAction.COMPRESS ->
+                                            Icons.Filled.FolderZip
+                                        RowAction.EXTRACT ->
+                                            Icons.Filled.Unarchive
+                                        RowAction.VAULT ->
+                                            Icons.Filled.Lock
+                                    },
+                                    contentDescription = null,
+                                    tint = if (action == RowAction.DELETE) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                 )
                             },

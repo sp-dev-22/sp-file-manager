@@ -8,7 +8,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -38,6 +45,23 @@ fun formatSpeed(speed: Float): String {
     return "${text}x"
 }
 
+/** Dialog title with a leading icon (v1.0.4 icon-first UI). */
+@Composable
+private fun DialogTitle(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Spacer(Modifier.size(10.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
 /** Fine playback-speed picker, 0.25x–3x, shared by both players. */
 @Composable
 fun SpeedDialog(
@@ -49,7 +73,7 @@ fun SpeedDialog(
     var value by remember(current) { mutableFloatStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+        title = { DialogTitle(Icons.Filled.Speed, title) },
         text = {
             Column {
                 Text(
@@ -113,7 +137,7 @@ fun VolumeDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Volume", style = MaterialTheme.typography.titleLarge) },
+        title = { DialogTitle(Icons.Filled.VolumeUp, "Volume") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
@@ -204,7 +228,7 @@ fun PlayerSettingsDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Player settings", style = MaterialTheme.typography.titleLarge) },
+        title = { DialogTitle(Icons.Filled.Settings, "Player settings") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
@@ -284,7 +308,7 @@ fun PlaylistPickerDialog(
     var newName by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add to playlist", style = MaterialTheme.typography.titleLarge) },
+        title = { DialogTitle(Icons.Filled.PlaylistAdd, "Add to playlist") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (playlists.isEmpty()) {
@@ -311,6 +335,12 @@ fun PlaylistPickerDialog(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Icon(
+                            Icons.Filled.PlaylistAdd,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(8.dp))
                         Text(
                             "${playlist.name} (${playlist.paths.size})",
                             style = MaterialTheme.typography.bodyLarge,
@@ -337,6 +367,12 @@ fun PlaylistPickerDialog(
                     },
                     enabled = newName.isNotBlank(),
                 ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
                     Text("Create and add", style = MaterialTheme.typography.labelLarge)
                 }
             }

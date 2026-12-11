@@ -1,7 +1,10 @@
 package com.somdatt.spfilemanager.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +25,15 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
@@ -38,6 +49,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,7 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.CategoryKind
+import com.somdatt.spfilemanager.data.VaultTrigger
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.CategorySummary
 import com.somdatt.spfilemanager.data.Scanner
@@ -65,7 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     volumes: List<VolumeInfo>,
@@ -76,9 +92,47 @@ fun HomeScreen(
     onOpenCategory: (CategoryKind) -> Unit,
     onOpenCleaner: () -> Unit,
     onOpenPlayerLibrary: () -> Unit,
+    showHidden: Boolean = false,
+    onShowHiddenChange: (Boolean) -> Unit = {},
+    recycleBinEnabled: Boolean = true,
+    onRecycleBinChange: (Boolean) -> Unit = {},
+    onOpenTrash: () -> Unit = {},
+    onVaultTrigger: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var vaultTrigger by remember {
+        mutableStateOf(AppPrefs.vaultTrigger(context))
+    }
+    // Secret-trigger tap counters (title triple-tap / storage-bar 5 taps).
+    var titleTapCount by remember { mutableStateOf(0) }
+    var titleTapAt by remember { mutableStateOf(0L) }
+    var storageTapCount by remember { mutableStateOf(0) }
+    var storageTapAt by remember { mutableStateOf(0L) }
+
+    fun onTitleTap() {
+        if (vaultTrigger != VaultTrigger.TRIPLE_TAP_TITLE) return
+        val now = System.currentTimeMillis()
+        titleTapCount = if (now - titleTapAt < 800) titleTapCount + 1 else 1
+        titleTapAt = now
+        if (titleTapCount >= 3) {
+            titleTapCount = 0
+            onVaultTrigger()
+        }
+    }
+
+    fun onStorageBarTap() {
+        if (vaultTrigger != VaultTrigger.STORAGE_TAPS) return
+        val now = System.currentTimeMillis()
+        storageTapCount =
+            if (now - storageTapAt < 1200) storageTapCount + 1 else 1
+        storageTapAt = now
+        if (storageTapCount >= 5) {
+            storageTapCount = 0
+            onVaultTrigger()
+        }
+    }
 
     // Category counts/sizes: one cached MediaStore pass on IO, started
     // after the first frame so launch never waits on it. Tiles show a
@@ -105,9 +159,25 @@ fun HomeScreen(
                     Text(
                         "SP File Manager",
                         style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.combinedClickable(
+                            onClick = { onTitleTap() },
+                            onLongClick = {
+                                if (vaultTrigger ==
+                                    VaultTrigger.LONG_PRESS_TITLE
+                                ) {
+                                    onVaultTrigger()
+                                }
+                            },
+                        ),
                     )
                 },
                 actions = {
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(
+                            Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                        )
+                    }
                     IconButton(onClick = { showAbout = true }) {
                         Icon(Icons.Filled.Info, contentDescription = "About / What's New")
                     }
@@ -129,7 +199,9 @@ fun HomeScreen(
 
             // Storage summary + volume entries
             volumes.forEach { volume ->
-                VolumeCard(volume) { onOpenVolume(volume.root) }
+                VolumeCard(volume, onStorageBarTap = { onStorageBarTap() }) {
+                    onOpenVolume(volume.root)
+                }
             }
 
             Text(
@@ -204,6 +276,12 @@ fun HomeScreen(
                                 .onSecondaryContainer,
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open SP Player",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                 }
             }
 
@@ -240,6 +318,56 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open Cleaner",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+            }
+
+            // Recycle Bin entry
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenTrash() },
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.RestoreFromTrash,
+                        contentDescription = null,
+                        modifier = Modifier.size(36.dp),
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                    Spacer(Modifier.size(16.dp))
+                    Column {
+                        Text(
+                            "Recycle Bin",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme
+                                .onTertiaryContainer,
+                        )
+                        Text(
+                            "Restore deleted items — auto-cleaned " +
+                                "after 30 days",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme
+                                .onTertiaryContainer,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open Recycle Bin",
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
                 }
             }
 
@@ -248,12 +376,201 @@ fun HomeScreen(
         }
     }
 
+    if (showSettings) {
+        var secretWord by remember {
+            mutableStateOf(AppPrefs.vaultSecretWord(context))
+        }
+        var showChangePin by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        "Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            if (showHidden) {
+                                Icons.Filled.Visibility
+                            } else {
+                                Icons.Filled.VisibilityOff
+                            },
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Show hidden files",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Dot-files and dot-folders in browsing " +
+                                    "and search",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = showHidden,
+                            onCheckedChange = onShowHiddenChange,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.RestoreFromTrash,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Recycle Bin",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Delete moves items to the bin " +
+                                    "(auto-clean after 30 days)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = recycleBinEnabled,
+                            onCheckedChange = onRecycleBinChange,
+                        )
+                    }
+                    Text(
+                        "Vault opening trigger",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    VaultTrigger.entries.forEach { trigger ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    vaultTrigger = trigger
+                                    AppPrefs.setVaultTrigger(context, trigger)
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(
+                                selected = vaultTrigger == trigger,
+                                onClick = {
+                                    vaultTrigger = trigger
+                                    AppPrefs.setVaultTrigger(context, trigger)
+                                },
+                            )
+                            Text(
+                                trigger.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                    if (vaultTrigger == VaultTrigger.SECRET_WORD) {
+                        OutlinedTextField(
+                            value = secretWord,
+                            onValueChange = {
+                                secretWord = it
+                                AppPrefs.setVaultSecretWord(context, it)
+                            },
+                            singleLine = true,
+                            label = { Text("Secret search word") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            "Type this exact word in file search " +
+                                "to open the Vault.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showChangePin = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text(
+                                if (AppPrefs.hasVaultPin(context)) {
+                                    "Change PIN"
+                                } else {
+                                    "Set PIN"
+                                }
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                showSettings = false
+                                onVaultTrigger()
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                Icons.Filled.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.size(6.dp))
+                            Text("Open Vault")
+                        }
+                    }
+                    Text(
+                        "Vault files are hidden in app-private storage " +
+                            "(not encrypted). Fingerprint or PIN " +
+                            "unlocks it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings = false }) {
+                    Text("Done")
+                }
+            },
+        )
+        if (showChangePin) {
+            ChangeVaultPinDialog(onDismiss = { showChangePin = false })
+        }
+    }
+
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.3",
+                    "SP File Manager v1.0.4",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -262,21 +579,23 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.3:\n\n" +
-                            "• Extra-low Volume slider in both " +
-                            "players: go below Android's lowest " +
-                            "volume step (0–100%, remembered). " +
-                            "Video swipe-down keeps going into " +
-                            "extra-low; Volume Boost is in the " +
-                            "same Volume dialog in the audio player\n" +
-                            "• Tapping the playback notification " +
-                            "opens the right player (audio or " +
-                            "video); cleaner modern notification, " +
-                            "no thumbnail\n" +
-                            "• Picture-in-picture button hides " +
-                            "itself on phones without PiP\n" +
-                            "• Duplicate controls merged (one " +
-                            "sleep timer, one Volume entry)\n\n" +
+                        "What's New in v1.0.4:\n\n" +
+                            "• Icons instead of text for buttons " +
+                            "wherever the icon is clear (dialogs " +
+                            "keep text where it matters)\n" +
+                            "• Hidden files: dot-files hidden by " +
+                            "default, toggle in Settings (gear) " +
+                            "or the folder ⋮ menu\n" +
+                            "• Vault: hide files in app-private " +
+                            "storage (not encrypted). Open it with " +
+                            "your chosen secret trigger + " +
+                            "fingerprint/PIN — set it in Settings\n" +
+                            "• ZIP: Compress to ZIP, tap a .zip " +
+                            "to see contents and extract (never " +
+                            "overwrites)\n" +
+                            "• Recycle Bin: delete now moves to " +
+                            "the bin for 30 days (restore anytime; " +
+                            "can be turned off in Settings)\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -319,9 +638,21 @@ private fun PermissionCard(
                 color = MaterialTheme.colorScheme.onErrorContainer,
             )
             Button(onClick = onRequestAllFiles) {
+                Icon(
+                    Icons.Filled.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
                 Text("Grant All Files Access")
             }
             OutlinedButton(onClick = onRequestMedia) {
+                Icon(
+                    Icons.Filled.PermMedia,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
                 Text("Only Photos / Videos / Audio permission")
             }
         }
@@ -329,7 +660,11 @@ private fun PermissionCard(
 }
 
 @Composable
-private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
+private fun VolumeCard(
+    volume: VolumeInfo,
+    onStorageBarTap: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     val used = (volume.totalBytes - volume.freeBytes).coerceAtLeast(0)
     val fraction = if (volume.totalBytes > 0) {
         (used.toFloat() / volume.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -378,10 +713,19 @@ private fun VolumeCard(volume: VolumeInfo, onClick: () -> Unit) {
                 )
             }
             if (volume.totalBytes > 0) {
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // The storage bar doubles as the optional secret
+                // vault trigger (5 taps) when that trigger is chosen.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onStorageBarTap() }
+                        .padding(vertical = 6.dp)
+                ) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Text(
                     "${Format.size(used)} used",
                     style = MaterialTheme.typography.bodySmall,
@@ -427,3 +771,115 @@ private fun CategoryTile(
     }
 }
 
+
+/** Set/change the vault PIN (current PIN required when one exists). */
+@Composable
+private fun ChangeVaultPinDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val hasPin = remember { AppPrefs.hasVaultPin(context) }
+    var current by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    if (hasPin) "Change Vault PIN" else "Set Vault PIN",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (hasPin) {
+                    OutlinedTextField(
+                        value = current,
+                        onValueChange = {
+                            current = it.filter { c -> c.isDigit() }.take(6)
+                            error = null
+                        },
+                        singleLine = true,
+                        label = { Text("Current PIN") },
+                        visualTransformation =
+                            androidx.compose.ui.text.input
+                                .PasswordVisualTransformation(),
+                        keyboardOptions =
+                            androidx.compose.foundation.text.KeyboardOptions(
+                                keyboardType = androidx.compose.ui.text.input
+                                    .KeyboardType.NumberPassword
+                            ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = {
+                        newPin = it.filter { c -> c.isDigit() }.take(6)
+                        error = null
+                    },
+                    singleLine = true,
+                    label = { Text("New PIN (4-6 digits)") },
+                    visualTransformation =
+                        androidx.compose.ui.text.input
+                            .PasswordVisualTransformation(),
+                    keyboardOptions =
+                        androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input
+                                .KeyboardType.NumberPassword
+                        ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = {
+                        confirm = it.filter { c -> c.isDigit() }.take(6)
+                        error = null
+                    },
+                    singleLine = true,
+                    label = { Text("Confirm new PIN") },
+                    visualTransformation =
+                        androidx.compose.ui.text.input
+                            .PasswordVisualTransformation(),
+                    keyboardOptions =
+                        androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input
+                                .KeyboardType.NumberPassword
+                        ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                when {
+                    hasPin && !AppPrefs.checkVaultPin(context, current) ->
+                        error = "Current PIN is wrong"
+                    newPin.length < 4 -> error = "PIN must be 4-6 digits"
+                    newPin != confirm -> error = "PINs do not match"
+                    else -> {
+                        AppPrefs.setVaultPin(context, newPin)
+                        onDismiss()
+                    }
+                }
+            }) { Text("Save PIN") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

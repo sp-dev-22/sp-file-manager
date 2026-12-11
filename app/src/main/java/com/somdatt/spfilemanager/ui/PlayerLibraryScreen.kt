@@ -22,6 +22,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
@@ -266,22 +268,29 @@ fun PlayerLibraryScreen(
                     }
                 } else {
                     item {
-                        TextButton(onClick = {
-                            val first = File(existing.first())
-                            val kind = FileTypes.kindFromName(first.name)
-                            val sameKind = existing.map { File(it) }.filter {
-                                FileTypes.kindFromName(it.name) == kind
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                val first = File(existing.first())
+                                val kind = FileTypes.kindFromName(first.name)
+                                val sameKind = existing.map { File(it) }
+                                    .filter {
+                                        FileTypes.kindFromName(it.name) == kind
+                                    }
+                                onOpenFile(first, sameKind)
+                            }) {
+                                Icon(
+                                    Icons.Filled.PlaylistPlay,
+                                    contentDescription =
+                                        "Play all (${existing.size})",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(32.dp),
+                                )
                             }
-                            onOpenFile(first, sameKind)
-                        }) {
-                            Icon(
-                                Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                            )
-                            Spacer(Modifier.size(6.dp))
                             Text(
-                                "Play all (${existing.size})",
+                                "${existing.size}",
                                 style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
                             )
                         }
                     }
@@ -426,19 +435,20 @@ fun PlayerLibraryScreen(
                                 Icons.Filled.PlaylistPlay, "Playlists"
                             )
                         }
-                        TextButton(onClick = { showCreatePlaylist = true }) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.size(4.dp))
-                            Text(
-                                "New",
-                                style = MaterialTheme.typography.labelLarge,
+                        IconButton(
+                            onClick = { showCreatePlaylist = true }
+                        ) {
+                            Icon(
+                                Icons.Filled.PlaylistAdd,
+                                contentDescription = "New playlist",
+                                tint = MaterialTheme.colorScheme.primary,
                             )
                         }
                     }
                 }
                 if (playlists.isEmpty()) {
                     item {
-                        EmptyText("No playlists yet — tap New to create one.")
+                        EmptyText("No playlists yet — tap + to create one.")
                     }
                 } else {
                     items(playlists, key = { it.id }) { playlist ->
@@ -497,13 +507,14 @@ fun PlayerLibraryScreen(
                             SectionTitle(Icons.Filled.History, "Recently Played")
                         }
                         if (recent.isNotEmpty()) {
-                            TextButton(onClick = {
+                            IconButton(onClick = {
                                 PlayerStore.clearRecent(context)
                                 refreshKey++
                             }) {
-                                Text(
-                                    "Clear",
-                                    style = MaterialTheme.typography.labelLarge,
+                                Icon(
+                                    Icons.Filled.DeleteSweep,
+                                    contentDescription = "Clear recently played",
+                                    tint = MaterialTheme.colorScheme.primary,
                                 )
                             }
                         }

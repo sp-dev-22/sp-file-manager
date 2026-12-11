@@ -64,7 +64,13 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Replay30
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -736,12 +742,23 @@ fun VideoPlayerScreen(
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                mode.label +
-                                    if (mode == aspectMode) "  ✓" else "",
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    mode.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (mode == aspectMode) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1201,10 +1218,16 @@ fun VideoPlayerScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.65f)),
                     ) {
+                        Icon(
+                            Icons.Filled.RestartAlt,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
                         Text(
-                            "Resumed from " +
-                                "${Format.duration(resumedFromMs.toLong())} — " +
-                                "tap to start over",
+                            "${Format.duration(resumedFromMs.toLong())} — " +
+                                    "start over",
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -1217,8 +1240,15 @@ fun VideoPlayerScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.Black.copy(alpha = 0.65f)),
                     ) {
+                        Icon(
+                            Icons.Filled.ZoomOutMap,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(6.dp))
                         Text(
-                            "Zoom ${formatSpeed(zoom)} — tap to reset",
+                            "${formatSpeed(zoom)} — reset",
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -1257,7 +1287,7 @@ fun VideoPlayerScreen(
                     }
                     if (showUnlock) {
                         Spacer(Modifier.size(8.dp))
-                        TextButton(
+                        IconButton(
                             onClick = {
                                 locked = false
                                 showUnlock = false
@@ -1265,20 +1295,15 @@ fun VideoPlayerScreen(
                                 gestureHint = "Unlocked"
                             },
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(28.dp))
                                 .background(Color.Black.copy(alpha = 0.65f)),
                         ) {
                             Icon(
                                 Icons.Filled.LockOpen,
-                                contentDescription = null,
+                                contentDescription = "Unlock controls",
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                "Unlock",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.size(28.dp),
                             )
                         }
                     }
@@ -2074,10 +2099,15 @@ fun AudioPlayerScreen(
                         PlayerStore.clearResume(context, it)
                     }
                 }) {
+                    Icon(
+                        Icons.Filled.RestartAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
                     Text(
-                        "Resumed from " +
-                            "${Format.duration(resumedFromMs.toLong())} — " +
-                            "tap to start over",
+                        "${Format.duration(resumedFromMs.toLong())} — " +
+                            "start over",
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
@@ -2209,52 +2239,96 @@ fun AudioPlayerScreen(
                         },
                     )
                 }
-                TextButton(onClick = {
-                    AudioService.setRepeatMode(
-                        context, nextRepeatMode(state.repeatMode)
-                    )
-                }) {
-                    Icon(
-                        if (state.repeatMode == RepeatMode.ONE) {
-                            Icons.Filled.RepeatOne
-                        } else {
-                            Icons.Filled.Repeat
-                        },
-                        contentDescription =
-                            "Repeat ${repeatLabel(state.repeatMode)}",
-                        tint = if (state.repeatMode != RepeatMode.OFF) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = {
+                        AudioService.setRepeatMode(
+                            context, nextRepeatMode(state.repeatMode)
+                        )
+                    }) {
+                        Icon(
+                            if (state.repeatMode == RepeatMode.ONE) {
+                                Icons.Filled.RepeatOne
+                            } else {
+                                Icons.Filled.Repeat
+                            },
+                            contentDescription =
+                                "Repeat ${repeatLabel(state.repeatMode)}",
+                            tint = if (state.repeatMode != RepeatMode.OFF) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    Text(
+                        repeatLabel(state.repeatMode),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.repeatMode != RepeatMode.OFF) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        repeatLabel(state.repeatMode),
-                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
-                TextButton(onClick = { showSpeedDialog = true }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = { showSpeedDialog = true }) {
+                        Icon(
+                            Icons.Filled.Speed,
+                            contentDescription =
+                                "Playback speed ${formatSpeed(state.speed)}",
+                            tint = if (state.speed != 1f) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     Text(
                         formatSpeed(state.speed),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(onClick = { showVolumeDialog = true }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = { showVolumeDialog = true }) {
+                        Icon(
+                            when {
+                                state.playerVolumePercent == 0 ->
+                                    Icons.Filled.VolumeOff
+                                state.playerVolumePercent < 100 ->
+                                    Icons.Filled.VolumeDown
+                                else -> Icons.Filled.VolumeUp
+                            },
+                            contentDescription = "Volume " +
+                                "${state.playerVolumePercent}%" +
+                                if (state.volumeBoostDb > 0) {
+                                    ", boost +${state.volumeBoostDb} dB"
+                                } else {
+                                    ""
+                                },
+                            tint = if (state.playerVolumePercent < 100 ||
+                                state.volumeBoostDb > 0
+                            ) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     Text(
                         when {
                             state.playerVolumePercent < 100 &&
                                 state.volumeBoostDb > 0 ->
-                                "Vol ${state.playerVolumePercent}% " +
+                                "${state.playerVolumePercent}% " +
                                     "+${state.volumeBoostDb}dB"
                             state.playerVolumePercent < 100 ->
-                                "Vol ${state.playerVolumePercent}%"
+                                "${state.playerVolumePercent}%"
                             state.volumeBoostDb > 0 ->
-                                "Vol +${state.volumeBoostDb}dB"
-                            else -> "Volume"
+                                "+${state.volumeBoostDb}dB"
+                            else -> "100%"
                         },
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = { showLyrics = !showLyrics }) {
@@ -2277,27 +2351,37 @@ fun AudioPlayerScreen(
                     Icon(Icons.Filled.Stop, contentDescription = "Stop")
                 }
             }
-            // The one sleep-timer control (merged in v1.0.3: the old
-            // top-bar icon duplicated this button).
-            TextButton(onClick = { showSleepDialog = true }) {
-                Icon(
-                    Icons.Filled.Bedtime,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    tint = if (sleepRemainingMs != null) {
+            // The one sleep-timer control (merged in v1.0.3; icon
+            // button since v1.0.4, countdown shown only while active).
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = { showSleepDialog = true }) {
+                    Icon(
+                        Icons.Filled.Bedtime,
+                        contentDescription = if (sleepRemainingMs != null) {
+                            "Sleep timer, stops in " +
+                                formatCountdown(sleepRemainingMs)
+                        } else {
+                            "Sleep timer"
+                        },
+                        tint = if (sleepRemainingMs != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                Text(
+                    if (sleepRemainingMs != null) {
+                        formatCountdown(sleepRemainingMs)
+                    } else {
+                        "Sleep"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (sleepRemainingMs != null) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    if (sleepRemainingMs != null) {
-                        "Sleep timer: ${formatCountdown(sleepRemainingMs)}"
-                    } else {
-                        "Sleep timer"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
                 )
             }
 

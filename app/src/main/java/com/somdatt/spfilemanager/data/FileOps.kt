@@ -381,8 +381,11 @@ object Scanner {
     fun listDirCached(
         dir: File,
         forceRefresh: Boolean = false,
+        showHidden: Boolean = false,
         shouldContinue: () -> Boolean = { true },
     ): ScanOutcome<FileEntry> {
+        val cacheKey = dir.absolutePath +
+            if (showHidden) "|hidden" else "|visible"
         val dirModified = try {
             dir.lastModified()
         } catch (e: Exception) {
@@ -390,7 +393,7 @@ object Scanner {
         }
         if (!forceRefresh) {
             synchronized(listDirCache) {
-                listDirCache[dir.absolutePath]?.let { (at, entries) ->
+                listDirCache[cacheKey]?.let { (at, entries) ->
                     if (at == dirModified) {
                         return ScanOutcome(entries, partial = false, visited = entries.size)
                     }
@@ -398,9 +401,9 @@ object Scanner {
             }
         }
         if (!shouldContinue()) return ScanOutcome(emptyList(), partial = true)
-        val entries = listDir(dir)
+        val entries = listDir(dir, showHidden = showHidden)
         synchronized(listDirCache) {
-            listDirCache[dir.absolutePath] = dirModified to entries
+            listDirCache[cacheKey] = dirModified to entries
             while (listDirCache.size > 24) {
                 listDirCache.remove(listDirCache.keys.first())
             }
@@ -493,11 +496,14 @@ object Scanner {
         val parentName = file.parentFile?.name
         // Android/data and Android/obb hold other apps' private data.
         if ((name == "data" || name == "obb") && parentName == "Android") return true
+        // Recycle Bin contents are deleted files: never aggregate them.
+        if (name == Trash.TRASH_DIR_NAME) return true
         return false
     }
 
     private fun isProtectedPath(path: String): Boolean =
-        path.contains("/Android/data/") || path.contains("/Android/obb/")
+        path.contains("/Android/data/") || path.contains("/Android/obb/") ||
+            Trash.isTrashPath(path)
 
     /**
      * Walk [roots] collecting files matching [predicate] as metadata
@@ -975,6 +981,7 @@ object Scanner {
     fun searchOutcome(
         root: File,
         query: String,
+        showHidden: Boolean = false,
         shouldContinue: () -> Boolean = { true },
     ): ScanOutcome<FileEntry> {
         val q = query.trim().lowercase(Locale.ROOT)
@@ -1011,6 +1018,10 @@ object Scanner {
                     partial = true
                     break
                 }
+                // Recycle Bin is never searched; dot-files follow the
+                // user's "Show hidden files" toggle.
+                if (child.name == Trash.TRASH_DIR_NAME) continue
+                if (!showHidden && child.name.startsWith(".")) continue
                 visited++
                 val childDepth = depth + 1
                 val entry = FileEntry.fromFile(child)
@@ -1104,7 +1115,7 @@ object FileOps {
 
     /** Total bytes of [file] (walking folders once). Part of the operation
      *  itself, so this cost is acceptable for honest byte progress. */
-    private fun treeSize(file: File): Long {
+    fun treeSize(file: File): Long {
         if (!file.isDirectory) return file.length().coerceAtLeast(0L)
         var total = 0L
         var visited = 0
@@ -1134,7 +1145,7 @@ object FileOps {
         return total
     }
 
-    private fun uniqueTarget(dir: File, name: String): File {
+    fun uniqueTarget(dir: File, name: String): File {
         var candidate = File(dir, name)
         if (!candidate.exists()) return candidate
         val base = name.substringBeforeLast('.', name)
@@ -1183,6 +1194,61 @@ object FileOps {
         } catch (e: Exception) {
             false
         }
+    }
+
+    /**
+     * Copy [src] to the exact [target] path (file or folder tree).
+     * Never overwrites: returns false if [target] already exists.
+     * Streamed in 64 KB chunks, so large files never load into RAM.
+     * Used by Recycle Bin / Vault cross-volume moves.
+     */
+    fun copyToExact(src: File, target: File): Boolean {
+        if (target.exists()) return false
+        return try {
+            if (src.isDirectory) {
+                if (!target.mkdirs() && !target.isDirectory) return false
+                var ok = true
+                for (child in src.listFiles() ?: emptyArray()) {
+                    if (!copyToExact(child, File(target, child.name))) {
+                        ok = false
+                    }
+                }
+                ok
+            } else {
+                target.parentFile?.mkdirs()
+                src.inputStream().use { input ->
+                    target.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                target.setLastModified(src.lastModified())
+                target.length() == src.length()
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Move [src] to the exact [target] path: instant rename on the
+     * same volume, otherwise copy-then-delete (source is deleted only
+     * after the copy succeeds). Never overwrites an existing target.
+     */
+    fun moveToExact(src: File, target: File): Boolean {
+        if (target.exists()) return false
+        target.parentFile?.mkdirs()
+        val renamed = try {
+            src.renameTo(target)
+        } catch (e: Exception) {
+            false
+        }
+        if (renamed) return true
+        return copyToExact(src, target) && deleteRecursive(src)
     }
 
     fun copy(

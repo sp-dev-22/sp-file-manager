@@ -5,8 +5,52 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.3 (versionCode 4) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.4 (versionCode 5) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.0.4
+
+- **Icons instead of text** — buttons use icons wherever the icon is
+  unambiguous (new-folder FAB, paste bar, cleaner delete/select,
+  playlist play/new/clear, audio repeat/speed/volume/sleep with tiny
+  state labels, menu leading icons, dialog title icons). Text stays
+  where an icon would be unclear or risky: confirmation dialogs
+  (Delete/Cancel), dialog option lists, permission choices.
+- **Hide Files** — dot-files/dot-folders are hidden by default in
+  browsing and search; persisted "Show hidden files" toggle in Home
+  Settings (gear) and the folder ⋮ menu. Categories/cleaner keep
+  skipping hidden entries as before.
+- **Vault (hide-only, no encryption)** — "Move to Vault" from a
+  file's menu or multi-selection hides files/folders in app-private
+  internal storage, invisible to file list/categories/search/cleaner
+  and other apps. Opened by a user-chosen secret trigger (long-press
+  app title / triple-tap title / 5 taps on storage bar / secret
+  search word) + fingerprint unlock with PIN fallback (first use
+  sets a 4–6 digit PIN; changeable in Settings, which also has an
+  "Open Vault" button). Inside: open files, move out to the original
+  folder (recreated if needed, never overwrites), delete forever.
+  Not encrypted — anyone with the unlocked phone + PIN/fingerprint
+  (or root) can read vault files; uninstalling the app deletes the
+  vault, so move files out first.
+- **ZIP** — Compress selected files/folders to .zip (name choice,
+  progress counts/percent, cancel deletes the half-written archive,
+  never overwrites an existing zip). Tapping a .zip shows a contents
+  preview (first 500 entries) with Extract here / New folder.
+  Extraction is streamed, zip-slip safe, and never silently
+  overwrites (conflicts get a " (1)" name). Framework
+  `java.util.zip` only.
+- **Recycle Bin** — Delete now moves items to a hidden
+  `.SPFileManagerTrash` folder on the same volume (instant rename,
+  SD files stay on SD) instead of deleting permanently. The delete
+  dialog also offers "Delete permanently instead", and Settings can
+  turn the bin off. Home → Recycle Bin lists name, original path,
+  deleted date and size, with restore (original folder recreated,
+  conflicts renamed, never overwritten), delete-forever, empty bin,
+  total size, and auto-clean after 30 days. Binned files never show
+  in categories/search/cleaner. Cleaner deletion stays permanent
+  (it promises freed space) and says so in its confirm dialog.
+  Uninstalling leaves `.SPFileManagerTrash` folders on shared
+  storage; removing the SD card hides its bin items until it returns.
 
 ## What's new in v1.0.3
 
@@ -126,11 +170,43 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.3.apk` release (tag `v1.0.3`) + rolling
+`sp-file-manager-v1.0.4.apk` release (tag `v1.0.4`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
 (compileSdk 37.2, targetSdk 37, Java 11).
+
+## Phone-test checklist (v1.0.4)
+
+1. Icons: new-folder FAB, paste bar (✕ / paste icons), cleaner tabs
+   + delete/select icons, SP Player play-all/new/clear icons, audio
+   repeat (Off/All/One under icon), speed, volume (%/+dB under icon),
+   sleep (countdown under icon), resume/zoom chips, locked-player
+   unlock icon. Confirm dialogs still show text. TalkBack labels.
+2. Hidden files: a dot-folder (e.g. `.test`) is invisible in
+   browsing/search; toggle on in folder ⋮ / Settings → it appears;
+   toggle off → hidden again. Categories unchanged.
+3. Vault: Settings → choose each trigger and test it (long-press
+   title, triple-tap title, 5 taps on storage bar, secret search
+   word). First open sets PIN; fingerprint unlock works; "Use PIN"
+   fallback works; wrong PIN rejected. Move a file + a folder to
+   Vault — gone from list/search/categories; open the file inside;
+   move out — back in original folder; delete a vault item forever.
+   Move out when a same-name file exists — restored with " (1)".
+4. ZIP: compress 2 files + a folder (name choice, progress,
+   cancel mid-way leaves no half zip); tap the .zip — contents
+   preview; Extract here and New folder; extract again over
+   existing files — copies renamed, nothing overwritten. Large
+   file zip/extract stays responsive.
+5. Recycle Bin: delete a file — bin dialog; Home → Recycle Bin
+   shows it with path/date/size; restore; delete again + delete
+   forever; empty bin; "Delete permanently instead" path; turn bin
+   off in Settings → delete is permanent again. Deleted file absent
+   from categories/search/cleaner while in bin. Restore when
+   original folder was deleted and when a same-name file exists.
+6. Regression: PiP auto-hide, extra-low volume, notification tap,
+   Stop button, resume/queue/repeat/shuffle, cleaner, copy/move
+   progress, navigation insets, launch speed.
 
 ## Phone-test checklist (v1.0.3)
 
@@ -186,10 +262,11 @@ Local build (with Android Studio / SDK): `gradle assembleDebug`
 10. Regression: folder opening still lazy/fast, controls above the
     navigation bar, sleep timer, video lock, Copy/Move/Delete progress.
 
-## Planned for v1.1
+## Planned for later
 
-ZIP create/extract, Recycle Bin, **Hide Files** (dot-files hidden +
-fingerprint-protected hidden vault), dual-pane.
+App manager / APK extract, recent files + favorite folders,
+dual-pane. (ZIP, Recycle Bin and Hide Files/vault shipped in
+v1.0.4.)
 
 ## License
 
