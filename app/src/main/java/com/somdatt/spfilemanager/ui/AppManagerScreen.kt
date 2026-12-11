@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.GetApp
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -74,7 +75,10 @@ import com.somdatt.spfilemanager.data.InstalledApp
 import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.Storage
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,8 +105,13 @@ fun AppManagerScreen(onBack: () -> Unit) {
     var filter by remember { mutableStateOf(AppFilter.USER) }
     var sort by remember { mutableStateOf(AppSort.NAME) }
     var sortMenu by remember { mutableStateOf(false) }
+    var exportMenu by remember { mutableStateOf(false) }
+    var pendingExport by remember {
+        mutableStateOf<Pair<String, List<InstalledApp>>?>(null)
+    }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
+    val progressGeneration = remember { AtomicInteger(0) }
     var uninstallTarget by remember { mutableStateOf<InstalledApp?>(null) }
 
     val apps by produceState<List<InstalledApp>?>(null, refreshKey) {
@@ -113,6 +122,57 @@ fun AppManagerScreen(onBack: () -> Unit) {
     val uninstallLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { refreshKey++ }
+
+    // JSON export goes through the system file picker, so the user
+    // chooses exactly where the apps-list file is saved.
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val pending = pendingExport
+        pendingExport = null
+        if (uri == null || pending == null || busy) {
+            return@rememberLauncherForActivityResult
+        }
+        busy = true
+        scope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val output = context.contentResolver
+                        .openOutputStream(uri, "wt")
+                    if (output == null) {
+                        "Apps JSON export failed"
+                    } else {
+                        output.use {
+                            AppManager.exportAppsJson(
+                                pending.second, pending.first, it
+                            ).message
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                "Apps JSON export failed"
+            } finally {
+                busy = false
+            }
+            snackbar.showSnackbar(message)
+        }
+    }
+
+    fun startJsonExport(listName: String, list: List<InstalledApp>) {
+        if (busy || list.isEmpty()) return
+        pendingExport = listName to list
+        val stamp = SimpleDateFormat(
+            "yyyyMMdd-HHmmss", Locale.ROOT
+        ).format(Date())
+        try {
+            exportJsonLauncher.launch("sp-apps-list-$stamp.json")
+        } catch (e: Exception) {
+            pendingExport = null
+            scope.launch {
+                snackbar.showSnackbar("JSON export could not be started")
+            }
+        }
+    }
 
     val display = remember(apps, query, filter, sort) {
         val all = apps ?: emptyList()
@@ -140,16 +200,27 @@ fun AppManagerScreen(onBack: () -> Unit) {
     fun extract(app: InstalledApp) {
         if (busy) return
         busy = true
+        val generation = progressGeneration.incrementAndGet()
         progress = OpProgress("Extracting APK", 0, 1, 0, app.label)
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                val downloads = File(Storage.primaryRoot(), "Download")
-                AppManager.extractApk(app, downloads) { update ->
-                    mainHandler.post { progress = update }
-                }.message
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    val downloads = File(Storage.primaryRoot(), "Download")
+                    AppManager.extractApk(app, downloads) { update ->
+                        mainHandler.post {
+                            if (progressGeneration.get() == generation) {
+                                progress = update
+                            }
+                        }
+                    }.message
+                }
+            } catch (e: Exception) {
+                "APK extraction failed. Please try again."
+            } finally {
+                progressGeneration.incrementAndGet()
+                progress = null
+                busy = false
             }
-            progress = null
-            busy = false
             snackbar.showSnackbar(message)
         }
     }
@@ -181,6 +252,72 @@ fun AppManagerScreen(onBack: () -> Unit) {
                     }
                 },
                 actions = {
+                    Box {
+                        IconButton(
+                            onClick = { exportMenu = true },
+                            enabled = apps != null && !busy,
+                        ) {
+                            Icon(
+                                Icons.Filled.FileDownload,
+                                contentDescription =
+                                    "Export apps list as JSON",
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = exportMenu,
+                            onDismissRequest = { exportMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Export current list JSON " +
+                                            "(${display.size})"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.FileDownload,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = display.isNotEmpty(),
+                                onClick = {
+                                    exportMenu = false
+                                    val listName = when (filter) {
+                                        AppFilter.ALL -> "all"
+                                        AppFilter.USER -> "user"
+                                        AppFilter.SYSTEM -> "system"
+                                    } + if (query.isBlank()) {
+                                        ""
+                                    } else {
+                                        "-search"
+                                    }
+                                    startJsonExport(listName, display)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Export all apps JSON " +
+                                            "(${apps?.size ?: 0})"
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Apps,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = !apps.isNullOrEmpty(),
+                                onClick = {
+                                    exportMenu = false
+                                    startJsonExport(
+                                        "all", apps ?: emptyList()
+                                    )
+                                },
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { sortMenu = true }) {
                             Icon(

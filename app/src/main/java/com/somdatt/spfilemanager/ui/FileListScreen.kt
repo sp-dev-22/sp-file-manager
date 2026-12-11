@@ -135,6 +135,7 @@ import com.somdatt.spfilemanager.service.AudioService
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -211,6 +212,10 @@ fun FileListScreen(
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
     var progressActive by remember { mutableStateOf(false) }
+    // Each operation gets a generation number. Progress callbacks are
+    // posted from IO threads, so a late callback from a finished copy /
+    // move must never reopen (or overwrite) the progress dialog.
+    val progressGeneration = remember { AtomicInteger(0) }
 
     // Keyed on refresh/browse/title only: recomposition never restarts
     // the scan, and leaving the screen cancels it (loadFiles receives
@@ -318,19 +323,31 @@ fun FileListScreen(
         opCancelled.set(false)
         progressCancellable = cancellable
         progressActive = true
+        val generation = progressGeneration.incrementAndGet()
         progress = OpProgress(verb, 0, total, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                block { update ->
-                    mainHandler.post {
-                        if (progressActive) progress = update
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    block { update ->
+                        mainHandler.post {
+                            if (progressGeneration.get() == generation) {
+                                progress = update
+                            }
+                        }
                     }
                 }
+            } catch (e: Exception) {
+                "$verb failed. Please try again."
+            } finally {
+                // Invalidate queued callbacks first, then hide the popup.
+                // This runs even if the operation throws, so the dialog
+                // cannot stay on screen after the work is over.
+                progressGeneration.incrementAndGet()
+                progressActive = false
+                progressCancellable = false
+                progress = null
+                busy = false
             }
-            progressActive = false
-            progressCancellable = false
-            progress = null
-            busy = false
             Scanner.invalidateCaches()
             after()
             refreshKey++

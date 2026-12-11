@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.SelectAll
@@ -68,6 +73,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -83,8 +89,10 @@ import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Trash
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -129,8 +137,10 @@ fun DualPaneScreen(
     var activeIsLeft by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
+    val progressGeneration = remember { AtomicInteger(0) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
 
     val active = if (activeIsLeft) left else right
     val other = if (activeIsLeft) right else left
@@ -152,15 +162,26 @@ fun DualPaneScreen(
     ) {
         if (busy) return
         busy = true
+        val generation = progressGeneration.incrementAndGet()
         progress = OpProgress(verb, 0, total, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                block { update ->
-                    mainHandler.post { progress = update }
+            val message = try {
+                withContext(Dispatchers.IO) {
+                    block { update ->
+                        mainHandler.post {
+                            if (progressGeneration.get() == generation) {
+                                progress = update
+                            }
+                        }
+                    }
                 }
+            } catch (e: Exception) {
+                "$verb failed. Please try again."
+            } finally {
+                progressGeneration.incrementAndGet()
+                progress = null
+                busy = false
             }
-            progress = null
-            busy = false
             Scanner.invalidateCaches()
             left.selected = emptySet()
             right.selected = emptySet()
@@ -196,6 +217,15 @@ fun DualPaneScreen(
                         )
                     }
                 },
+                actions = {
+                    IconButton(onClick = { showInfo = true }) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription =
+                                "How dual pane works",
+                        )
+                    }
+                },
             )
         },
         snackbarHost = {
@@ -214,13 +244,29 @@ fun DualPaneScreen(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "$count selected",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                    )
-                    Spacer(Modifier.weight(1f))
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                    ) {
+                        Text(
+                            "$count selected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "Copy/Move → " +
+                                other.dir.name.ifEmpty {
+                                    other.dir.absolutePath
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     IconButton(
                         onClick = {
                             val files = selectedFiles(active)
@@ -315,6 +361,8 @@ fun DualPaneScreen(
                     Pane(
                         pane = left,
                         isActive = activeIsLeft,
+                        isDestination = !activeIsLeft &&
+                            right.selected.isNotEmpty(),
                         roots = roots,
                         showHidden = showHidden,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -329,6 +377,8 @@ fun DualPaneScreen(
                     Pane(
                         pane = right,
                         isActive = !activeIsLeft,
+                        isDestination = activeIsLeft &&
+                            left.selected.isNotEmpty(),
                         roots = roots,
                         showHidden = showHidden,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -347,6 +397,8 @@ fun DualPaneScreen(
                     Pane(
                         pane = left,
                         isActive = activeIsLeft,
+                        isDestination = !activeIsLeft &&
+                            right.selected.isNotEmpty(),
                         roots = roots,
                         showHidden = showHidden,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -361,6 +413,8 @@ fun DualPaneScreen(
                     Pane(
                         pane = right,
                         isActive = !activeIsLeft,
+                        isDestination = activeIsLeft &&
+                            left.selected.isNotEmpty(),
                         roots = roots,
                         showHidden = showHidden,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -374,6 +428,56 @@ fun DualPaneScreen(
                 }
             }
         }
+    }
+
+    if (showInfo) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        "Dual pane kaise kaam karta hai?",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+            },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "1. Dono windows me alag-alag folder kholo.\n\n" +
+                            "2. Ek window me woh folder kholo jahan " +
+                            "files bhejni hain.\n\n" +
+                            "3. Dusri window me files ko long-press " +
+                            "karke select karo.\n\n" +
+                            "4. Select karte hi dusri window ka " +
+                            "current folder blink karega aur wahan " +
+                            "\"DESTINATION\" likha aayega. Copy/Move " +
+                            "par files wahi jayengi.\n\n" +
+                            "5. Neeche Copy ya Move icon dabao. " +
+                            "Bottom bar me destination folder ka " +
+                            "naam bhi dikhega.\n\n" +
+                            "Portrait me windows upar-neeche aur " +
+                            "landscape me left-right hoti hain. " +
+                            "Share/Delete selected files par hi " +
+                            "kaam karte hain.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showInfo = false }) {
+                    Text("Samajh gaya")
+                }
+            },
+        )
     }
 
     progress?.let { current ->
@@ -526,6 +630,7 @@ fun DualPaneScreen(
 private fun Pane(
     pane: PaneState,
     isActive: Boolean,
+    isDestination: Boolean,
     roots: List<File>,
     showHidden: Boolean,
     modifier: Modifier = Modifier,
@@ -535,6 +640,21 @@ private fun Pane(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var blinkOn by remember { mutableStateOf(true) }
+    LaunchedEffect(isDestination) {
+        blinkOn = true
+        if (isDestination) {
+            while (true) {
+                delay(650)
+                blinkOn = !blinkOn
+            }
+        }
+    }
+    val destinationAlpha by animateFloatAsState(
+        targetValue = if (isDestination && !blinkOn) 0.35f else 1f,
+        animationSpec = tween(durationMillis = 450),
+        label = "destination-folder-alpha",
+    )
 
     LaunchedEffect(pane.dir.absolutePath, pane.refreshKey, showHidden) {
         pane.loading = true
@@ -564,11 +684,16 @@ private fun Pane(
         modifier
             .clip(RoundedCornerShape(12.dp))
             .border(
-                width = if (isActive) 2.dp else 1.dp,
-                color = if (isActive) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant
+                width = when {
+                    isDestination -> 3.dp
+                    isActive -> 2.dp
+                    else -> 1.dp
+                },
+                color = when {
+                    isDestination -> MaterialTheme.colorScheme.primary
+                        .copy(alpha = destinationAlpha)
+                    isActive -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outlineVariant
                 },
                 shape = RoundedCornerShape(12.dp),
             )
@@ -579,10 +704,13 @@ private fun Pane(
             Modifier
                 .fillMaxWidth()
                 .background(
-                    if (isActive) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
+                    when {
+                        isDestination ->
+                            MaterialTheme.colorScheme.primaryContainer
+                                .copy(alpha = destinationAlpha)
+                        isActive ->
+                            MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                 )
                 .padding(horizontal = 4.dp, vertical = 2.dp),
@@ -603,7 +731,21 @@ private fun Pane(
                     contentDescription = "Go to parent folder",
                 )
             }
-            Column(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .alpha(destinationAlpha),
+            ) {
+                if (isDestination) {
+                    Text(
+                        "★ DESTINATION — Copy/Move yahan jayega",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     pane.dir.name.ifEmpty { pane.dir.absolutePath },
                     style = MaterialTheme.typography.titleSmall,

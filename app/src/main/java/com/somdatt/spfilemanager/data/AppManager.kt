@@ -11,8 +11,12 @@ import android.os.Build
 import android.provider.Settings
 import android.util.LruCache
 import java.io.File
+import java.io.OutputStream
+import java.time.Instant
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** One installed app, metadata captured once off the UI thread. */
 data class InstalledApp(
@@ -268,6 +272,79 @@ object AppManager {
             }
         } catch (e: Exception) {
             OpResult(0, 1, "APK extract failed — check permission/space")
+        }
+    }
+
+    /**
+     * Export an apps list as pretty-printed JSON (v1.0.6).
+     *
+     * The caller chooses the exact list (current filtered/search/sorted
+     * list or every installed app) and the destination through the
+     * system file picker. Metadata only — no APK files are included.
+     * Dates are exported both as epoch milliseconds and ISO-8601 text
+     * so the file is easy to use in scripts and easy to read by eye.
+     */
+    fun exportAppsJson(
+        apps: List<InstalledApp>,
+        listName: String,
+        output: OutputStream,
+    ): OpResult {
+        return try {
+            val exportedAt = System.currentTimeMillis()
+            val appsJson = JSONArray()
+            for (app in apps) {
+                appsJson.put(
+                    JSONObject()
+                        .put("name", app.label)
+                        .put("packageName", app.packageName)
+                        .put("versionName", app.versionName)
+                        .put("versionCode", app.versionCode)
+                        .put("type", if (app.isSystem) "system" else "user")
+                        .put("isSystem", app.isSystem)
+                        .put("isLaunchable", app.isLaunchable)
+                        .put("apkSizeBytes", app.apkSizeBytes)
+                        .put("apkSize", Format.size(app.apkSizeBytes))
+                        .put("splitCount", app.splitCount)
+                        .put("firstInstallTime", app.firstInstallTime)
+                        .put(
+                            "firstInstallDate",
+                            Instant.ofEpochMilli(app.firstInstallTime)
+                                .toString(),
+                        )
+                        .put("lastUpdateTime", app.lastUpdateTime)
+                        .put(
+                            "lastUpdateDate",
+                            Instant.ofEpochMilli(app.lastUpdateTime)
+                                .toString(),
+                        )
+                        .put("sourceDir", app.sourceDir)
+                        .put(
+                            "splitSourceDirs",
+                            JSONArray(app.splitSourceDirs),
+                        )
+                )
+            }
+            val root = JSONObject()
+                .put("app", "SP File Manager")
+                .put("exportType", "apps-list")
+                .put("list", listName)
+                .put("exportedAt", exportedAt)
+                .put(
+                    "exportedDate",
+                    Instant.ofEpochMilli(exportedAt).toString(),
+                )
+                .put("count", apps.size)
+                .put("apps", appsJson)
+            output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(root.toString(2))
+                writer.newLine()
+            }
+            OpResult(
+                apps.size, 0,
+                "Exported ${apps.size} app(s) to JSON ✓",
+            )
+        } catch (e: Exception) {
+            OpResult(0, 1, "Apps JSON export failed")
         }
     }
 }

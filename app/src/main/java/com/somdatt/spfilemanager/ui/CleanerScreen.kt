@@ -69,6 +69,7 @@ import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.Scanner
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -113,6 +114,7 @@ fun CleanerScreen(
     }
     var busy by remember { mutableStateOf(false) }
     var deleteProgress by remember { mutableStateOf<OpProgress?>(null) }
+    val progressGeneration = remember { AtomicInteger(0) }
 
     var emptyFolders by remember { mutableStateOf<List<Cleaner.EmptyFolder>?>(null) }
     var emptySelected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -216,29 +218,34 @@ fun CleanerScreen(
     ) {
         if (busy) return
         busy = true
+        val generation = progressGeneration.incrementAndGet()
         deleteProgress = OpProgress("Deleting", 0, 0, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                try {
+            val message = try {
+                withContext(Dispatchers.IO) {
                     block { progress ->
-                        // Progress arrives on the IO thread; snapshot state
-                        // is safe to update from here. Skip duplicates.
-                        val previous = deleteProgress
-                        if (previous == null ||
-                            previous.current != progress.current ||
+                        // Progress arrives on the IO thread. Ignore any
+                        // callback that arrives after this delete finished;
+                        // otherwise it can reopen the popup.
+                        if (progressGeneration.get() != generation) {
+                            return@block
+                        }
+                        val previous = deleteProgress ?: return@block
+                        if (previous.current != progress.current ||
                             previous.percent != progress.percent ||
                             previous.currentName != progress.currentName
                         ) {
                             deleteProgress = progress
                         }
                     }
-                } catch (e: Exception) {
-                    // Never leave the non-dismissable dialog stuck.
-                    "Delete failed. Please try again."
                 }
+            } catch (e: Exception) {
+                "Delete failed. Please try again."
+            } finally {
+                progressGeneration.incrementAndGet()
+                deleteProgress = null
+                busy = false
             }
-            deleteProgress = null
-            busy = false
             Scanner.invalidateCaches()
             snackbar.showSnackbar(message)
             after()

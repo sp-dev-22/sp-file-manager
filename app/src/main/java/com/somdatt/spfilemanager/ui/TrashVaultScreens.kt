@@ -77,6 +77,7 @@ import com.somdatt.spfilemanager.data.TrashItem
 import com.somdatt.spfilemanager.data.Vault
 import com.somdatt.spfilemanager.data.VaultItem
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -391,6 +392,7 @@ fun VaultScreen(
     var deleteTarget by remember { mutableStateOf<VaultItem?>(null) }
     var confirmExport by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
+    val progressGeneration = remember { AtomicInteger(0) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     // Backup export/import go through the system file picker, so the
@@ -402,10 +404,11 @@ fun VaultScreen(
     ) { uri ->
         if (uri == null || busy) return@rememberLauncherForActivityResult
         busy = true
+        val generation = progressGeneration.incrementAndGet()
         progress = OpProgress("Exporting Vault backup", 0, 0, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                try {
+            val message = try {
+                withContext(Dispatchers.IO) {
                     val output = context.contentResolver
                         .openOutputStream(uri, "wt")
                     if (output == null) {
@@ -413,16 +416,24 @@ fun VaultScreen(
                     } else {
                         output.use {
                             Vault.exportBackup(context, it) { update ->
-                                mainHandler.post { progress = update }
+                                mainHandler.post {
+                                    if (progressGeneration.get() ==
+                                        generation
+                                    ) {
+                                        progress = update
+                                    }
+                                }
                             }.message
                         }
                     }
-                } catch (e: Exception) {
-                    "Vault backup export failed"
                 }
+            } catch (e: Exception) {
+                "Vault backup export failed"
+            } finally {
+                progressGeneration.incrementAndGet()
+                progress = null
+                busy = false
             }
-            progress = null
-            busy = false
             snackbar.showSnackbar(message)
         }
     }
@@ -431,10 +442,11 @@ fun VaultScreen(
     ) { uri ->
         if (uri == null || busy) return@rememberLauncherForActivityResult
         busy = true
+        val generation = progressGeneration.incrementAndGet()
         progress = OpProgress("Importing Vault backup", 0, 0, 0, "")
         scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                try {
+            val message = try {
+                withContext(Dispatchers.IO) {
                     val input = context.contentResolver
                         .openInputStream(uri)
                     if (input == null) {
@@ -442,16 +454,24 @@ fun VaultScreen(
                     } else {
                         input.use {
                             Vault.importBackup(context, it) { update ->
-                                mainHandler.post { progress = update }
+                                mainHandler.post {
+                                    if (progressGeneration.get() ==
+                                        generation
+                                    ) {
+                                        progress = update
+                                    }
+                                }
                             }.message
                         }
                     }
-                } catch (e: Exception) {
-                    "Vault backup import failed"
                 }
+            } catch (e: Exception) {
+                "Vault backup import failed"
+            } finally {
+                progressGeneration.incrementAndGet()
+                progress = null
+                busy = false
             }
-            progress = null
-            busy = false
             refreshKey++
             snackbar.showSnackbar(message)
         }

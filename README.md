@@ -5,8 +5,25 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.5 (versionCode 6) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.0.6 (versionCode 7) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.0.6
+
+- **Progress popup fix** — copy/move/delete (and APK extract / vault
+  backup) progress dialogs now always hide when the work finishes.
+  Late progress callbacks from a completed operation are ignored, and
+  the dialog is cleared even if an operation throws.
+- **Apps JSON export** — Home → Apps → download icon exports either
+  the current filtered/search/sorted list or all installed apps as a
+  pretty-printed JSON file through the system file picker. Includes
+  name, package, version, user/system type, launchable state, APK
+  size, split count, install/update dates, and APK paths.
+- **Dual-pane destination blink + guide** — selecting files in one
+  pane makes the other pane's current folder blink with a
+  **DESTINATION — Copy/Move yahan jayega** label; the bottom bar also
+  shows `Copy/Move → folder`. The ⓘ button explains dual pane in
+  simple Hinglish steps.
 
 ## What's new in v1.0.5
 
@@ -194,10 +211,11 @@ uses Android's built-in APIs.
 - **Open with / Install** — unknown types get Open with / Share; tapping
   an APK offers Install (system installer).
 - **Apps** — app manager (search/filter/sort, open, app info,
-  extract APK/.apks, uninstall).
+  extract APK/.apks, uninstall, export current/all apps list JSON).
 - **Recent files + Favorite folders** — opened-file history and
   starred folders on Home.
-- **Dual pane** — two folders at once with copy/move between panes.
+- **Dual pane** — two folders at once with copy/move between panes;
+  destination folder blinks while files are selected, with an ⓘ guide.
 - **Home screen** — storage usage (free/total + progress bar), category
   tiles, Internal/SD entry, SP Player, Cleaner, Recycle Bin, Apps,
   Recent, Favorites, Dual pane, Settings, About / What's New.
@@ -215,7 +233,7 @@ folders may look empty. The app is distributed via GitHub Releases
 
 GitHub Actions builds it (`.github/workflows/build-apk.yml`):
 push to main → JDK 21 + Gradle 9.6.0 → `assembleDebug` →
-`sp-file-manager-v1.0.5.apk` release (tag `v1.0.5`) + rolling
+`sp-file-manager-v1.0.6.apk` release (tag `v1.0.6`) + rolling
 `apk-latest` release.
 
 Local build (with Android Studio / SDK): `gradle assembleDebug`
@@ -337,10 +355,10 @@ Local build (with Android Studio / SDK): `gradle assembleDebug`
 
 ## Planned for later
 
-Nothing currently — the future-updates list is fully built as of
-v1.0.5 (Hide Files/vault, ZIP and Recycle Bin in v1.0.4; vault
-backup, app manager, recent files + favorite folders and
-dual-pane in v1.0.5).
+Nothing currently — the old future-updates list was fully built by
+v1.0.5. The v1.0.6 popup fix, Apps JSON export, and dual-pane
+destination blink/info guide were added from the 2026-12-11 phone
+test.
 
 ## License
 

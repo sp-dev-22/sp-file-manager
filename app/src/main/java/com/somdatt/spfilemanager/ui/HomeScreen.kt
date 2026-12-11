@@ -633,7 +633,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.5",
+                    "SP File Manager v1.0.6",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -642,23 +642,17 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.5:\n\n" +
-                            "• Vault backup: export/import the " +
-                            "whole Vault as one file (from inside " +
-                            "the Vault) so hidden files survive " +
-                            "uninstall/update. Backup is NOT " +
-                            "encrypted — store it safely\n" +
-                            "• Apps: app manager with search, " +
-                            "User/System filter, sort, open, app " +
-                            "info, extract APK (split apps become " +
-                            "one .apks bundle), uninstall\n" +
-                            "• Recent files + Favorite folders: " +
-                            "star folders, jump back to files " +
-                            "you opened\n" +
-                            "• Dual pane: two folders at once " +
-                            "(side by side in landscape, stacked " +
-                            "in portrait) with copy/move between " +
-                            "panes\n\n" +
+                        "What's New in v1.0.6:\n\n" +
+                            "• Copy/Move progress popup fix: it " +
+                            "now always hides when the work is " +
+                            "finished\n" +
+                            "• Apps: export the current list or " +
+                            "all apps as a JSON file\n" +
+                            "• Dual pane: selecting files makes " +
+                            "the destination folder blink with a " +
+                            "DESTINATION label; bottom bar shows " +
+                            "where Copy/Move will go; ⓘ button " +
+                            "explains dual pane\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,
