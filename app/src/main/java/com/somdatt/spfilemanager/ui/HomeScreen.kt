@@ -623,6 +623,13 @@ fun HomeScreen(
 }
 
 
+private data class HomeGridItem(
+    val icon: ImageVector,
+    val label: String,
+    val subtitle: String?,
+    val onClick: () -> Unit,
+)
+
 @Composable
 private fun HomeGridCell(
     item: HomeGridItem,
