@@ -924,7 +924,7 @@ fun WhatsAppCleanerScreen(
                                             },
                                             onOpen = {
                                                 openWaFile(
-                                                    item, currentList,
+                                                    context, item, currentList,
                                                     onOpenFile,
                                                 ) { message ->
                                                     scope.launch {
@@ -1052,6 +1052,7 @@ fun WhatsAppCleanerScreen(
 }
 
 private fun openWaFile(
+    context: android.content.Context,
     item: WaFile,
     siblings: List<WaFile>,
     onOpenFile: (File, List<File>) -> Unit,
@@ -1069,7 +1070,9 @@ private fun openWaFile(
         }
         else -> {
             // Extensionless WhatsApp blobs etc.: external chooser.
-            onMessage("Use Open with for this file type")
+            if (!FileOps.openWith(context, item.file)) {
+                onMessage("No app can open this file")
+            }
         }
     }
 }
