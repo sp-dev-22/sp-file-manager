@@ -165,6 +165,9 @@ fun DualPaneScreen(
         mutableStateOf<Pair<List<File>, File>?>(null)
     }
 
+    fun selectedFiles(pane: PaneState): List<File> =
+        pane.entries.filter { it.path in pane.selected }.map { it.file }
+
     fun onDragStart(fromLeft: Boolean, entry: FileEntry, pos: Offset) {
         val pane = if (fromLeft) left else right
         activeIsLeft = fromLeft
@@ -210,9 +213,6 @@ fun DualPaneScreen(
         left.selected = emptySet()
         right.selected = emptySet()
     }
-
-    fun selectedFiles(pane: PaneState): List<File> =
-        pane.entries.filter { it.path in pane.selected }.map { it.file }
 
     fun runProgressOp(
         verb: String,
