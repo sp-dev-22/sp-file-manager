@@ -95,6 +95,7 @@ fun HomeScreen(
     onOpenVolume: (File) -> Unit,
     onOpenCategory: (CategoryKind) -> Unit,
     onOpenCleaner: () -> Unit,
+    onOpenWhatsAppCleaner: () -> Unit = {},
     onOpenPlayerLibrary: () -> Unit,
     showHidden: Boolean = false,
     onShowHiddenChange: (Boolean) -> Unit = {},
@@ -334,6 +335,21 @@ fun HomeScreen(
                 }
             }
 
+            // WhatsApp Cleaner entry (v1.1.0)
+            HomeEntryCard(
+                icon = Icons.Filled.CleaningServices,
+                title = "WhatsApp Cleaner",
+                subtitle = "WhatsApp / WhatsApp Business media by " +
+                    "category — large, old, duplicate files; Save & " +
+                    "Share old photos/videos; delete goes to the " +
+                    "Recycle Bin, nothing auto-deletes",
+                containerColor = MaterialTheme.colorScheme
+                    .secondaryContainer,
+                contentColor = MaterialTheme.colorScheme
+                    .onSecondaryContainer,
+                onClick = onOpenWhatsAppCleaner,
+            )
+
             // Recycle Bin entry
             Card(
                 modifier = Modifier
@@ -525,6 +541,40 @@ fun HomeScreen(
                             onCheckedChange = onRecycleBinChange,
                         )
                     }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.PermMedia,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Small cards",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Compact rows in file and WhatsApp " +
+                                    "lists (saved automatically)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        var smallCards by remember {
+                            mutableStateOf(AppPrefs.smallCards(context))
+                        }
+                        Switch(
+                            checked = smallCards,
+                            onCheckedChange = {
+                                smallCards = it
+                                AppPrefs.setSmallCards(context, it)
+                            },
+                        )
+                    }
                     Text(
                         "Vault opening trigger",
                         style = MaterialTheme.typography.titleSmall,
@@ -633,7 +683,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.0.7",
+                    "SP File Manager v1.1.0",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -642,13 +692,22 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.0.7:\n\n" +
-                            "• Dual-pane info guide and " +
-                            "destination label are now in English " +
-                            "for global users\n" +
-                            "• Includes the v1.0.6 Copy/Move " +
-                            "progress popup fix, Apps JSON export, " +
-                            "and dual-pane destination blink\n\n" +
+                        "What's New in v1.1.0:\n\n" +
+                            "• WhatsApp Cleaner inside the app: " +
+                            "categories (incl. Video Notes, Sticker " +
+                            "Packs, Shared Cache), Large / Old / " +
+                            "Duplicate / Status Cache / Old Chat " +
+                            "Backups tools, Save & Share WhatsApp " +
+                            "data, delete via Recycle Bin\n" +
+                            "• App Data Backups are labelled " +
+                            "correctly (stickers/themes/settings, " +
+                            "not chat backups) and never " +
+                            "pre-selected\n" +
+                            "• Open With in file menus, saved " +
+                            "sort/filter choices, Small Cards " +
+                            "compact lists, Currently Playing " +
+                            "indicator in lists, thumbnails in " +
+                            "WhatsApp lists\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,

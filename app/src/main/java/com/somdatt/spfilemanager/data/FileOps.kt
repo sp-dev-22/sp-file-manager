@@ -1463,6 +1463,26 @@ object Thumbnails {
     fun load(entry: FileEntry, sizePx: Int = 96): Bitmap? =
         loadInternal(entry.path, entry.lastModified, entry.kind, sizePx)
 
+    /**
+     * WhatsApp Cleaner thumbnails (v1.1.0): many WhatsApp files have
+     * no extension (hash-named shared/sticker blobs), so kind-from-name
+     * cannot tell they are images. Try a sampled image decode first,
+     * then a video thumbnail. Same bounded cache, same low-RAM rules;
+     * returns null quickly for files that are neither.
+     */
+    fun loadAny(file: File, sizePx: Int = 96): Bitmap? {
+        val modified = try { file.lastModified() } catch (e: Exception) { 0L }
+        val k = "${file.absolutePath}|$modified|any$sizePx"
+        cache.get(k)?.let { return it }
+        val bmp = try {
+            decodeSampled(file, sizePx) ?: videoThumb(file, sizePx)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        cache.put(k, bmp)
+        return bmp
+    }
+
     private fun loadInternal(
         path: String,
         lastModified: Long,

@@ -72,6 +72,7 @@ import com.somdatt.spfilemanager.ui.ImageViewerScreen
 import com.somdatt.spfilemanager.ui.PdfViewerScreen
 import com.somdatt.spfilemanager.ui.TextViewerScreen
 import com.somdatt.spfilemanager.ui.TrashScreen
+import com.somdatt.spfilemanager.ui.WhatsAppCleanerScreen
 import com.somdatt.spfilemanager.ui.VaultAuthDialog
 import com.somdatt.spfilemanager.ui.VaultScreen
 import com.somdatt.spfilemanager.ui.VideoPlayerScreen
@@ -312,6 +313,7 @@ private sealed interface Dest {
     data class Browse(val dir: File) : Dest
     data class Category(val kind: CategoryKind) : Dest
     data object CleanerDest : Dest
+    data object WhatsAppCleanerDest : Dest
     data class ImageView(val files: List<File>, val index: Int) : Dest
     data class VideoView(val files: List<File>, val index: Int) : Dest
     data object PlayerLibrary : Dest
@@ -552,6 +554,7 @@ private fun SpFileManagerApp() {
             onOpenVolume = { navigateToDir(it) },
             onOpenCategory = { push(Dest.Category(it)) },
             onOpenCleaner = { push(Dest.CleanerDest) },
+            onOpenWhatsAppCleaner = { push(Dest.WhatsAppCleanerDest) },
             onOpenPlayerLibrary = { push(Dest.PlayerLibrary) },
             showHidden = showHidden,
             onShowHiddenChange = {
@@ -632,6 +635,12 @@ private fun SpFileManagerApp() {
         )
 
         Dest.CleanerDest -> CleanerScreen(
+            roots = roots,
+            onBack = { pop() },
+            onOpenFile = { file, siblings -> openFile(file, siblings) },
+        )
+
+        Dest.WhatsAppCleanerDest -> WhatsAppCleanerScreen(
             roots = roots,
             onBack = { pop() },
             onOpenFile = { file, siblings -> openFile(file, siblings) },

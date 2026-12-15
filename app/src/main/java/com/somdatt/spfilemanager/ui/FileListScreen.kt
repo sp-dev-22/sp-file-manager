@@ -66,6 +66,10 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
@@ -98,6 +102,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -198,8 +203,22 @@ fun FileListScreen(
         }
     }
 
-    var sortField by remember { mutableStateOf(SortField.NAME) }
-    var ascending by remember { mutableStateOf(true) }
+    // Save Filters (v1.1.0): sort choice survives app restarts.
+    var sortField by remember {
+        mutableStateOf(
+            SortField.entries.firstOrNull {
+                it.name == AppPrefs.fileSortField(context)
+            } ?: SortField.NAME
+        )
+    }
+    var ascending by remember {
+        mutableStateOf(AppPrefs.fileSortAscending(context))
+    }
+    var smallCards by remember {
+        mutableStateOf(AppPrefs.smallCards(context))
+    }
+    // Currently Playing status in list (v1.1.0).
+    val audioState by AudioService.state.collectAsState()
 
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var deleteTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
@@ -515,6 +534,14 @@ fun FileListScreen(
                             sortField = field
                             ascending = field == SortField.NAME
                         }
+                        AppPrefs.setFileSort(
+                            context, sortField.name, ascending
+                        )
+                    },
+                    smallCards = smallCards,
+                    onToggleSmallCards = {
+                        smallCards = !smallCards
+                        AppPrefs.setSmallCards(context, smallCards)
                     },
                     onNewFolder = { showNewFolder = true },
                     onRefresh = { refreshKey++ },
@@ -698,6 +725,10 @@ fun FileListScreen(
                                 entry = entry,
                                 selectionMode = selectionMode,
                                 isSelected = entry.path in selected,
+                                smallCards = smallCards,
+                                isCurrentTrack =
+                                    audioState.currentPath == entry.path,
+                                isPlaying = audioState.isPlaying,
                                 onClick = {
                                     if (selectionMode) {
                                         selected = if (entry.path in selected) {
@@ -716,6 +747,19 @@ fun FileListScreen(
                                 onMenuAction = { action ->
                                     when (action) {
                                         RowAction.OPEN -> openEntry(entry)
+                                        RowAction.OPEN_WITH -> {
+                                            if (!FileOps.openWith(
+                                                    context, entry.file
+                                                )
+                                            ) {
+                                                scope.launch {
+                                                    snackbar.showSnackbar(
+                                                        "No app can open " +
+                                                            "this file"
+                                                    )
+                                                }
+                                            }
+                                        }
                                         RowAction.SHARE ->
                                             FileOps.share(context, listOf(entry.file))
                                         RowAction.COPY -> {
@@ -1312,6 +1356,8 @@ private fun NormalTopBar(
     isFavoriteFolder: Boolean = false,
     onToggleFavoriteFolder: (() -> Unit)? = null,
     onOpenDualPane: (() -> Unit)? = null,
+    smallCards: Boolean = false,
+    onToggleSmallCards: () -> Unit = {},
 ) {
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -1465,6 +1511,37 @@ private fun NormalTopBar(
                             onClick = { moreMenu = false; onOpenDualPane() },
                         )
                     }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (smallCards) {
+                                    "Small cards: On"
+                                } else {
+                                    "Small cards: Off"
+                                }
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.PermMedia,
+                                contentDescription = null,
+                            )
+                        },
+                        trailingIcon = if (smallCards) {
+                            {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "On",
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            moreMenu = false
+                            onToggleSmallCards()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("Refresh") },
                         leadingIcon = {
@@ -1674,7 +1751,7 @@ private fun PasteBar(
 // ---------------------------------------------------------------------------
 
 private enum class RowAction {
-    OPEN, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS,
+    OPEN, OPEN_WITH, SHARE, COPY, MOVE, RENAME, DELETE, DETAILS,
     PLAY_NEXT, ADD_QUEUE, ADD_PLAYLIST, FAVORITE,
     COMPRESS, EXTRACT, VAULT, FAVORITE_FOLDER,
 }
@@ -1685,6 +1762,9 @@ private fun FileRow(
     entry: FileEntry,
     selectionMode: Boolean,
     isSelected: Boolean,
+    smallCards: Boolean = false,
+    isCurrentTrack: Boolean = false,
+    isPlaying: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onMenuAction: (RowAction) -> Unit,
@@ -1698,37 +1778,62 @@ private fun FileRow(
                 else MaterialTheme.colorScheme.surface
             )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                horizontal = 16.dp,
+                vertical = if (smallCards) 5.dp else 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileThumb(entry)
-        Spacer(Modifier.size(14.dp))
+        FileThumb(entry, sizeDp = if (smallCards) 34 else 46)
+        Spacer(Modifier.size(if (smallCards) 10.dp else 14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 entry.name,
-                maxLines = 2,
+                maxLines = if (smallCards) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyLarge,
+                style = if (smallCards) {
+                    MaterialTheme.typography.bodyMedium
+                } else {
+                    MaterialTheme.typography.bodyLarge
+                },
             )
             // Cached fields only — a row never stats the filesystem and
             // never counts a folder's children (that was the slow scan).
             // Item count lives in the Details dialog, computed on demand.
             val subtitle = remember(
-                entry.path, entry.isDirectory, entry.size, entry.lastModified
+                entry.path, entry.isDirectory, entry.size,
+                entry.lastModified, isCurrentTrack, isPlaying,
             ) {
                 if (entry.isDirectory) {
                     "Folder • ${Format.date(entry.lastModified)}"
                 } else {
                     "${Format.size(entry.size)} • ${Format.date(entry.lastModified)}"
+                } + if (isCurrentTrack) {
+                    if (isPlaying) " • Playing" else " • Paused"
+                } else {
+                    ""
                 }
             }
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isCurrentTrack) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (isCurrentTrack && !selectionMode) {
+            Icon(
+                if (isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                contentDescription = if (isPlaying) "Playing" else "Paused",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.size(4.dp))
         }
         if (selectionMode) {
             Checkbox(checked = isSelected, onCheckedChange = { onClick() })
@@ -1742,6 +1847,9 @@ private fun FileRow(
                         entry.kind == FileKind.AUDIO
                     val items = buildList {
                         add(RowAction.OPEN to "Open")
+                        if (!entry.isDirectory) {
+                            add(RowAction.OPEN_WITH to "Open with")
+                        }
                         if (isMedia) {
                             add(RowAction.PLAY_NEXT to "Play Next")
                             add(RowAction.ADD_QUEUE to "Add to Queue")
@@ -1784,6 +1892,8 @@ private fun FileRow(
                                     when (action) {
                                         RowAction.OPEN ->
                                             Icons.Filled.FolderOpen
+                                        RowAction.OPEN_WITH ->
+                                            Icons.Filled.OpenInNew
                                         RowAction.PLAY_NEXT ->
                                             Icons.Filled.SkipNext
                                         RowAction.ADD_QUEUE ->

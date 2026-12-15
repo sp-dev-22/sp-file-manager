@@ -48,6 +48,46 @@ object AppPrefs {
         prefs(context).edit().putBoolean("recycle_bin", enabled).apply()
     }
 
+    // -- List display: Small Cards + saved sort/filter (v1.1.0) --------------
+
+    /** Compact ("small card") rows in file / WhatsApp lists. */
+    fun smallCards(context: Context): Boolean =
+        prefs(context).getBoolean("small_cards", false)
+
+    fun setSmallCards(context: Context, small: Boolean) {
+        prefs(context).edit().putBoolean("small_cards", small).apply()
+    }
+
+    /** Saved file-list sort: field name (NAME/DATE/SIZE) + direction. */
+    fun fileSortField(context: Context): String =
+        prefs(context).getString("file_sort_field", "NAME") ?: "NAME"
+
+    fun fileSortAscending(context: Context): Boolean =
+        prefs(context).getBoolean("file_sort_ascending", true)
+
+    fun setFileSort(context: Context, field: String, ascending: Boolean) {
+        prefs(context).edit()
+            .putString("file_sort_field", field)
+            .putBoolean("file_sort_ascending", ascending)
+            .apply()
+    }
+
+    /** Saved WhatsApp Cleaner sort: SIZE / DATE / NAME. */
+    fun whatsAppSort(context: Context): String =
+        prefs(context).getString("wa_sort", "SIZE") ?: "SIZE"
+
+    fun setWhatsAppSort(context: Context, sort: String) {
+        prefs(context).edit().putString("wa_sort", sort).apply()
+    }
+
+    /** Saved WhatsApp Cleaner filter: ALL / SENT / RECEIVED. */
+    fun whatsAppFilter(context: Context): String =
+        prefs(context).getString("wa_filter", "ALL") ?: "ALL"
+
+    fun setWhatsAppFilter(context: Context, filter: String) {
+        prefs(context).edit().putString("wa_filter", filter).apply()
+    }
+
     // -- Vault -----------------------------------------------------------------
 
     fun vaultTrigger(context: Context): VaultTrigger {

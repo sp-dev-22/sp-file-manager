@@ -5,8 +5,53 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.0.7 (versionCode 8) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.1.0 (versionCode 9) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.1.0
+
+- **WhatsApp Cleaner inside SP File Manager** — Home → WhatsApp
+  Cleaner. Detects WhatsApp + WhatsApp Business (current
+  `Android/media/...` and legacy folders, internal storage + SD
+  card), scans in the background with progress and cancel, and
+  shows a category dashboard with count + size: Images, Videos,
+  Video Notes, Audio, Voice Notes, Documents, GIFs, Stickers,
+  Sticker Packs, Backup Excluded Stickers, Profile Photos, Status
+  Cache, Wallpapers, Shared Cache (`.Shared`/`.Links`),
+  Thumbnails (`.Thumbs`), App Data Backups, Databases and Other
+  Media. Sent files are marked, and every row shows its source
+  folder. Tools: Large Files (>10 MB), Old Files (>90 days),
+  Duplicate Files (SHA-256, one copy always kept), Status Cache
+  and Old Chat Backups. No auto-delete ever: list, select,
+  confirm, and deletion goes to the existing Recycle Bin.
+  `Android/data` / `Android/obb` are never entered.
+- **App Data Backups correction** — WhatsApp's `Backups/` folder
+  is not chat backups; it holds encrypted extras (stickers,
+  themes/wallpapers, chat settings, e.g. `.webp.crypt14`). It is
+  now labelled "App Data Backups" and its files are never
+  pre-selected. Real old chat backups are the dated
+  `Databases/msgstore-*.db.crypt14` files; the newest backup is
+  always kept and never listed.
+- **Save & Share WhatsApp Data** — selected WhatsApp files can be
+  Saved (copied to `Download/SP WhatsApp Saved/<Category>/`,
+  originals untouched) or Shared through the system share sheet,
+  so old photos/videos whose chats no longer exist can be rescued.
+- **Open With** — every file row menu (file lists and WhatsApp
+  Cleaner lists) now has Open With, opening the external app
+  chooser.
+- **Save Filters** — sort/filter choices are remembered across
+  app restarts: file-list sort (field + direction) and WhatsApp
+  Cleaner sort + All/Sent/Received filter.
+- **Small Cards** — compact row density for file and WhatsApp
+  lists, toggle in Home → Settings, the file-list ⋮ menu and the
+  WhatsApp Cleaner dashboard; the choice is saved.
+- **Currently Playing status in list** — the track playing (or
+  paused) in SP Player is marked with a play/pause icon and
+  "Playing"/"Paused" in file and WhatsApp lists.
+- **Thumbnails** — WhatsApp lists now show lightweight cached
+  thumbnails (images, videos, stickers and extensionless shared
+  blobs), using the same bounded cache as file lists, sized for
+  Small Cards density and low-RAM phones.
 
 ## What's new in v1.0.7
 
