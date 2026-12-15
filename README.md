@@ -5,8 +5,41 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.1.0 (versionCode 9) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.2.0 (versionCode 10) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.2.0
+
+- **Back returns to the dashboard (bug fix)** — WhatsApp Cleaner
+  and Cleaner scan results now survive opening a file or going
+  Home and coming back. Back from a category/tool list returns to
+  the dashboard with results intact; a rescan happens only from
+  the explicit Rescan/refresh button. Delete updates totals in
+  place without rescanning.
+- **Home 5 x 3 grid** — the Files/storage section stays alone
+  full-width at the top; below it all sections sit in a 5-row x
+  3-column grid ordered by usage (Photos, Videos, Audio,
+  Documents, Downloads, Recent, Favorites, SP Player, Dual Pane,
+  WhatsApp Cleaner, APK Files, then Cleaner, Recycle Bin, Apps
+  and Settings last).
+- **Dual Pane drag & drop** — long-press-drag a file/folder (or
+  drag by its handle icon) into the other pane; on drop a small
+  popup offers exactly two buttons, **Move** and **Copy**
+  (icon + text), using the existing progress/conflict handling.
+  Dragging a selected item drags the whole selection. The
+  select + bottom-bar Copy/Move flow still works. No Swap button.
+- **System Alert Notifications** — Settings toggle (ON by
+  default). Alerts: low internal storage, Recycle Bin large or
+  nearing its 30-day auto-clean, WhatsApp data over 500 MB after
+  a WhatsApp scan, cleaner suggestions after a Cleaner scan, and
+  app update available (GitHub latest release, checked at most
+  once a day on app open, silent when offline; this is the only
+  network use, hence the INTERNET permission). No background
+  polling; each alert type at most once a day; tapping an alert
+  opens the relevant screen.
+- **WhatsApp Cleaner dashboard is list view only** — the Small
+  Cards toggle was removed from the dashboard (Small Cards still
+  applies to file lists and WhatsApp file lists via Settings).
 
 ## What's new in v1.1.0
 

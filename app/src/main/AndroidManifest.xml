@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <!-- System Alert update check only (v1.2.0): one small GitHub
+         releases request at most once a day on app open, only when
+         System Alerts are on in Settings. No user data is sent. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Audio player background playback + its notification. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />

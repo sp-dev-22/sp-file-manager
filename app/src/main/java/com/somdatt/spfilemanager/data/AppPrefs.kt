@@ -88,6 +88,26 @@ object AppPrefs {
         prefs(context).edit().putString("wa_filter", filter).apply()
     }
 
+    // -- System Alert Notifications (v1.2.0) ----------------------------------
+
+    /** System alerts (low storage, big Recycle Bin / WhatsApp data,
+     *  cleaner suggestions, app update). ON by default, easy to turn
+     *  off in Settings; each alert type is throttled to once a day. */
+    fun systemAlertsEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("system_alerts", true)
+
+    fun setSystemAlertsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("system_alerts", enabled).apply()
+    }
+
+    /** Last time an alert of [type] was shown (epoch millis, 0 = never). */
+    fun lastAlertAt(context: Context, type: String): Long =
+        prefs(context).getLong("alert_last_$type", 0L)
+
+    fun setLastAlertAt(context: Context, type: String, at: Long) {
+        prefs(context).edit().putLong("alert_last_$type", at).apply()
+    }
+
     // -- Vault -----------------------------------------------------------------
 
     fun vaultTrigger(context: Context): VaultTrigger {

@@ -58,6 +58,7 @@ import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
 import com.somdatt.spfilemanager.data.RecentFavorites
 import com.somdatt.spfilemanager.data.Scanner
+import com.somdatt.spfilemanager.data.SystemAlerts
 import com.somdatt.spfilemanager.data.Storage
 import com.somdatt.spfilemanager.ui.AppManagerScreen
 import com.somdatt.spfilemanager.ui.AudioPlayerScreen
@@ -204,6 +205,31 @@ class MainActivity : ComponentActivity() {
         val playerOpenRequest: StateFlow<PlayerOpenRequest?> =
             _playerOpenRequest
 
+        // -- System Alert notification tap -> open the right screen ----
+        const val EXTRA_OPEN_SCREEN = "open_screen"
+
+        data class OpenScreenRequest(val id: Long, val screen: String)
+
+        private val _openScreenRequest =
+            MutableStateFlow<OpenScreenRequest?>(null)
+        val openScreenRequest: StateFlow<OpenScreenRequest?> =
+            _openScreenRequest
+
+        fun consumeOpenScreenRequest(id: Long) {
+            if (_openScreenRequest.value?.id == id) {
+                _openScreenRequest.value = null
+            }
+        }
+
+        private fun handleOpenScreenIntent(intent: Intent?) {
+            val screen = intent?.getStringExtra(EXTRA_OPEN_SCREEN)
+                ?.takeIf { it.isNotEmpty() } ?: return
+            _openScreenRequest.value = OpenScreenRequest(
+                id = System.nanoTime(),
+                screen = screen,
+            )
+        }
+
         fun consumePlayerOpenRequest(id: Long) {
             if (_playerOpenRequest.value?.id == id) {
                 _playerOpenRequest.value = null
@@ -243,12 +269,14 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handlePlayerOpenIntent(intent)
+        handleOpenScreenIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Notification tap that cold-started the app.
         handlePlayerOpenIntent(intent)
+        handleOpenScreenIntent(intent)
         // Edge-to-edge: screens consume system-bar insets via Scaffold
         // (safeDrawing) + navigationBarsPadding on bottom bars, so
         // nothing overlaps the Android navigation bar.
@@ -423,6 +451,38 @@ private fun SpFileManagerApp() {
             }
         }
         MainActivity.consumePlayerOpenRequest(request.id)
+    }
+
+    // System Alert Notifications (v1.2.0): checks run once on app
+    // open (low storage, Recycle Bin, throttled update check) — no
+    // background polling. Android 13+ needs the notification
+    // permission; Android 12 and below show alerts without it.
+    LaunchedEffect(Unit) {
+        if (SystemAlerts.needsNotificationPermission(context)) {
+            notificationLauncher.launch(
+                Manifest.permission.POST_NOTIFICATIONS
+            )
+        }
+        withContext(Dispatchers.IO) {
+            SystemAlerts.checkOnAppOpen(context)
+        }
+    }
+
+    // System Alert tap: jump straight to the relevant screen.
+    val openScreenRequest by MainActivity.openScreenRequest
+        .collectAsState()
+    LaunchedEffect(openScreenRequest?.id) {
+        val request = openScreenRequest ?: return@LaunchedEffect
+        stack = when (request.screen) {
+            SystemAlerts.SCREEN_CLEANER ->
+                listOf(Dest.Home, Dest.CleanerDest)
+            SystemAlerts.SCREEN_WHATSAPP ->
+                listOf(Dest.Home, Dest.WhatsAppCleanerDest)
+            SystemAlerts.SCREEN_TRASH ->
+                listOf(Dest.Home, Dest.TrashDest)
+            else -> listOf(Dest.Home)
+        }
+        MainActivity.consumeOpenScreenRequest(request.id)
     }
 
     fun navigateToDir(dir: File) {

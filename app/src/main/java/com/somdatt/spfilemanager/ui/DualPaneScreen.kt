@@ -9,6 +9,8 @@ import androidx.compose.foundation.border
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
@@ -48,6 +52,9 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,6 +80,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -139,6 +152,52 @@ fun DualPaneScreen(
     var progress by remember { mutableStateOf<OpProgress?>(null) }
     val progressGeneration = remember { AtomicInteger(0) }
     var confirmDelete by remember { mutableStateOf(false) }
+
+    // Drag & drop (v1.2.0): long-press-drag a row (or drag its
+    // handle) into the other pane; on drop a popup offers exactly
+    // Move / Copy. No Swap button, per the user's decision.
+    var dragFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var dragFromLeft by remember { mutableStateOf(true) }
+    var dragPos by remember { mutableStateOf<Offset?>(null) }
+    var leftBounds by remember { mutableStateOf<Rect?>(null) }
+    var rightBounds by remember { mutableStateOf<Rect?>(null) }
+    var dropRequest by remember {
+        mutableStateOf<Pair<List<File>, File>?>(null)
+    }
+
+    fun onDragStart(fromLeft: Boolean, entry: FileEntry, pos: Offset) {
+        val pane = if (fromLeft) left else right
+        activeIsLeft = fromLeft
+        dragFromLeft = fromLeft
+        // Dragging a selected item drags the whole selection;
+        // otherwise just this item.
+        dragFiles = if (entry.path in pane.selected &&
+            pane.selected.size > 1
+        ) {
+            selectedFiles(pane)
+        } else {
+            listOf(entry.file)
+        }
+        dragPos = pos
+    }
+
+    fun onDragEnd() {
+        val pos = dragPos
+        val targetBounds = if (dragFromLeft) rightBounds else leftBounds
+        val destDir = if (dragFromLeft) right.dir else left.dir
+        if (pos != null && dragFiles.isNotEmpty() &&
+            targetBounds != null && targetBounds.contains(pos)
+        ) {
+            dropRequest = dragFiles to destDir
+        }
+        dragFiles = emptyList()
+        dragPos = null
+    }
+
+    fun onDragCancel() {
+        dragFiles = emptyList()
+        dragPos = null
+    }
     var showNewFolder by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
 
@@ -348,10 +407,14 @@ fun DualPaneScreen(
             }
         },
     ) { padding ->
+      Box(
+        Modifier
+            .fillMaxSize()
+            .padding(padding)
+      ) {
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .navigationBarsPadding()
                 .padding(8.dp),
         ) {
@@ -361,11 +424,21 @@ fun DualPaneScreen(
                     Pane(
                         pane = left,
                         isActive = activeIsLeft,
-                        isDestination = !activeIsLeft &&
-                            right.selected.isNotEmpty(),
+                        isDestination = (!activeIsLeft &&
+                            right.selected.isNotEmpty()) ||
+                            (dragFiles.isNotEmpty() && !dragFromLeft),
                         roots = roots,
                         showHidden = showHidden,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .onGloballyPositioned {
+                                leftBounds = it.boundsInRoot()
+                            },
+                        onDragStart = { entry, pos ->
+                            onDragStart(true, entry, pos)
+                        },
+                        onDrag = { dragPos = it },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
                         onActivate = { activeIsLeft = true },
                         onOpenFile = onOpenFile,
                         onNewFolder = {
@@ -377,11 +450,21 @@ fun DualPaneScreen(
                     Pane(
                         pane = right,
                         isActive = !activeIsLeft,
-                        isDestination = activeIsLeft &&
-                            left.selected.isNotEmpty(),
+                        isDestination = (activeIsLeft &&
+                            left.selected.isNotEmpty()) ||
+                            (dragFiles.isNotEmpty() && dragFromLeft),
                         roots = roots,
                         showHidden = showHidden,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                            .onGloballyPositioned {
+                                rightBounds = it.boundsInRoot()
+                            },
+                        onDragStart = { entry, pos ->
+                            onDragStart(false, entry, pos)
+                        },
+                        onDrag = { dragPos = it },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
                         onActivate = { activeIsLeft = false },
                         onOpenFile = onOpenFile,
                         onNewFolder = {
@@ -397,11 +480,21 @@ fun DualPaneScreen(
                     Pane(
                         pane = left,
                         isActive = activeIsLeft,
-                        isDestination = !activeIsLeft &&
-                            right.selected.isNotEmpty(),
+                        isDestination = (!activeIsLeft &&
+                            right.selected.isNotEmpty()) ||
+                            (dragFiles.isNotEmpty() && !dragFromLeft),
                         roots = roots,
                         showHidden = showHidden,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                            .onGloballyPositioned {
+                                leftBounds = it.boundsInRoot()
+                            },
+                        onDragStart = { entry, pos ->
+                            onDragStart(true, entry, pos)
+                        },
+                        onDrag = { dragPos = it },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
                         onActivate = { activeIsLeft = true },
                         onOpenFile = onOpenFile,
                         onNewFolder = {
@@ -413,11 +506,21 @@ fun DualPaneScreen(
                     Pane(
                         pane = right,
                         isActive = !activeIsLeft,
-                        isDestination = activeIsLeft &&
-                            left.selected.isNotEmpty(),
+                        isDestination = (activeIsLeft &&
+                            left.selected.isNotEmpty()) ||
+                            (dragFiles.isNotEmpty() && dragFromLeft),
                         roots = roots,
                         showHidden = showHidden,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                            .onGloballyPositioned {
+                                rightBounds = it.boundsInRoot()
+                            },
+                        onDragStart = { entry, pos ->
+                            onDragStart(false, entry, pos)
+                        },
+                        onDrag = { dragPos = it },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
                         onActivate = { activeIsLeft = false },
                         onOpenFile = onOpenFile,
                         onNewFolder = {
@@ -428,6 +531,108 @@ fun DualPaneScreen(
                 }
             }
         }
+
+        // Floating chip following the finger while dragging.
+        val chipPos = dragPos
+        if (chipPos != null && dragFiles.isNotEmpty()) {
+            Card(
+                modifier = Modifier.offset {
+                    IntOffset(
+                        (chipPos.x - 70).toInt().coerceAtLeast(0),
+                        (chipPos.y - 90).toInt().coerceAtLeast(0),
+                    )
+                },
+                colors = CardDefaults.cardColors(
+                    containerColor =
+                        MaterialTheme.colorScheme.primaryContainer
+                ),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Filled.DragHandle,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        if (dragFiles.size == 1) {
+                            dragFiles.first().name
+                        } else {
+                            "${dragFiles.size} items"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+      }
+    }
+
+    // Drop popup: exactly two buttons, Move and Copy (icon + text).
+    dropRequest?.let { (files, destDir) ->
+        AlertDialog(
+            onDismissRequest = { dropRequest = null },
+            title = {
+                Text(
+                    if (files.size == 1) {
+                        files.first().name
+                    } else {
+                        "${files.size} items"
+                    },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Text(
+                    "Move or copy to " +
+                        destDir.name.ifEmpty { destDir.absolutePath } +
+                        "?\n" + destDir.absolutePath,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Button(onClick = {
+                        dropRequest = null
+                        runProgressOp("Moving", files.size) {
+                            FileOps.move(files, destDir, it).message
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.DriveFileMove,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text("Move")
+                    }
+                    Button(onClick = {
+                        dropRequest = null
+                        runProgressOp("Copying", files.size) {
+                            FileOps.copy(files, destDir, it).message
+                        }
+                    }) {
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text("Copy")
+                    }
+                }
+            },
+            dismissButton = {},
+        )
     }
 
     if (showInfo) {
@@ -464,6 +669,10 @@ fun DualPaneScreen(
                             "5. Tap the Copy or Move icon in the " +
                             "bottom bar. The bottom bar also shows " +
                             "the destination folder name.\n\n" +
+                            "6. Or drag & drop: long-press a file " +
+                            "and drag it into the other pane " +
+                            "(or drag by its handle icon). On " +
+                            "drop, tap Move or Copy.\n\n" +
                             "In portrait, the panes are stacked " +
                             "top and bottom. In landscape, they are " +
                             "side by side. Share and Delete act on " +
@@ -634,6 +843,10 @@ private fun Pane(
     roots: List<File>,
     showHidden: Boolean,
     modifier: Modifier = Modifier,
+    onDragStart: (FileEntry, Offset) -> Unit = { _, _ -> },
+    onDrag: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
     onActivate: () -> Unit,
     onOpenFile: (File, List<File>) -> Unit,
     onNewFolder: () -> Unit,
@@ -836,6 +1049,9 @@ private fun Pane(
             else -> LazyColumn(Modifier.fillMaxSize()) {
                 items(pane.entries, key = { it.path }) { entry ->
                     val isSelected = entry.path in pane.selected
+                    var rowOrigin by remember(entry.path) {
+                        mutableStateOf(Offset.Zero)
+                    }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -847,6 +1063,26 @@ private fun Pane(
                                     MaterialTheme.colorScheme.surface
                                 }
                             )
+                            .onGloballyPositioned {
+                                rowOrigin = it.boundsInRoot().topLeft
+                            }
+                            .pointerInput(entry.path) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        onDragStart(
+                                            entry, rowOrigin + offset
+                                        )
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        onDrag(
+                                            rowOrigin + change.position
+                                        )
+                                    },
+                                    onDragEnd = { onDragEnd() },
+                                    onDragCancel = { onDragCancel() },
+                                )
+                            }
                             .combinedClickable(
                                 onClick = {
                                     onActivate()
@@ -900,6 +1136,45 @@ private fun Pane(
                                 color = MaterialTheme.colorScheme
                                     .onSurfaceVariant,
                                 maxLines = 1,
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .pointerInput(entry.path) {
+                                    detectDragGestures(
+                                        onDragStart = { offset ->
+                                            onDragStart(
+                                                entry,
+                                                rowOrigin + Offset(
+                                                    size.width.toFloat(),
+                                                    0f,
+                                                ) + offset,
+                                            )
+                                        },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            onDrag(
+                                                rowOrigin + Offset(
+                                                    size.width.toFloat(),
+                                                    0f,
+                                                ) + change.position,
+                                            )
+                                        },
+                                        onDragEnd = { onDragEnd() },
+                                        onDragCancel = {
+                                            onDragCancel()
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.DragHandle,
+                                contentDescription =
+                                    "Drag to other pane",
+                                tint = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
                             )
                         }
                         if (pane.selected.isNotEmpty()) {

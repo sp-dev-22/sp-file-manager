@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
@@ -39,6 +38,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.SdCard
@@ -212,243 +212,102 @@ fun HomeScreen(
                 }
             }
 
-            Text(
-                "Categories",
-                style = MaterialTheme.typography.titleMedium,
+            // Section grid (v1.2.0): 5 rows x 3 columns under the
+            // full-width Files/storage section above, ordered by
+            // usage — most-used first, least-used (Cleaner, Recycle
+            // Bin, Apps, Settings) in the last rows.
+            val categorySubtitle = { kind: CategoryKind ->
+                val summary = summaries.firstOrNull { it.kind == kind }
+                if (summary != null && summary.count > 0) {
+                    "${summary.count} • " +
+                        Format.size(summary.totalBytes)
+                } else {
+                    null
+                }
+            }
+            val gridItems: List<HomeGridItem> = listOf(
+                // Row 1 — everyday media
+                HomeGridItem(
+                    Icons.Filled.Image, "Photos",
+                    categorySubtitle(CategoryKind.IMAGES),
+                ) { onOpenCategory(CategoryKind.IMAGES) },
+                HomeGridItem(
+                    Icons.Filled.VideoLibrary, "Videos",
+                    categorySubtitle(CategoryKind.VIDEOS),
+                ) { onOpenCategory(CategoryKind.VIDEOS) },
+                HomeGridItem(
+                    Icons.Filled.MusicNote, "Audio",
+                    categorySubtitle(CategoryKind.AUDIO),
+                ) { onOpenCategory(CategoryKind.AUDIO) },
+                // Row 2 — documents and quick return
+                HomeGridItem(
+                    Icons.Filled.Description, "Documents",
+                    categorySubtitle(CategoryKind.DOCUMENTS),
+                ) { onOpenCategory(CategoryKind.DOCUMENTS) },
+                HomeGridItem(
+                    Icons.Filled.Download, "Downloads",
+                    categorySubtitle(CategoryKind.DOWNLOADS),
+                ) { onOpenCategory(CategoryKind.DOWNLOADS) },
+                HomeGridItem(
+                    Icons.Filled.History, "Recent",
+                    "Opened files",
+                ) { onOpenRecentFavorites(false) },
+                // Row 3 — favorites, player, two folders
+                HomeGridItem(
+                    Icons.Filled.Star, "Favorites",
+                    "Starred folders",
+                ) { onOpenRecentFavorites(true) },
+                HomeGridItem(
+                    Icons.Filled.PlayCircle, "SP Player",
+                    "Continue / playlists",
+                ) { onOpenPlayerLibrary() },
+                HomeGridItem(
+                    Icons.Filled.VerticalSplit, "Dual Pane",
+                    "Two folders, drag & drop",
+                ) { onOpenDualPane() },
+                // Row 4 — WhatsApp, APKs, cleaner
+                HomeGridItem(
+                    Icons.Filled.CleaningServices, "WhatsApp Cleaner",
+                    "Media by category",
+                ) { onOpenWhatsAppCleaner() },
+                HomeGridItem(
+                    Icons.Filled.Android, "APK Files",
+                    categorySubtitle(CategoryKind.APK),
+                ) { onOpenCategory(CategoryKind.APK) },
+                HomeGridItem(
+                    Icons.Filled.CleaningServices, "Cleaner",
+                    "Empty / duplicates / large",
+                ) { onOpenCleaner() },
+                // Row 5 — least used last
+                HomeGridItem(
+                    Icons.Filled.RestoreFromTrash, "Recycle Bin",
+                    "Restore deleted items",
+                ) { onOpenTrash() },
+                HomeGridItem(
+                    Icons.Filled.Apps, "Apps",
+                    "Installed apps",
+                ) { onOpenApps() },
+                HomeGridItem(
+                    Icons.Filled.Settings, "Settings",
+                    "Alerts, vault, display",
+                ) { showSettings = true },
             )
-            val tiles = listOf(
-                Triple(CategoryKind.IMAGES, Icons.Filled.Image, "Photos"),
-                Triple(CategoryKind.VIDEOS, Icons.Filled.VideoLibrary, "Videos"),
-                Triple(CategoryKind.AUDIO, Icons.Filled.MusicNote, "Audio"),
-                Triple(CategoryKind.DOCUMENTS, Icons.Filled.Description, "Documents"),
-                Triple(CategoryKind.DOWNLOADS, Icons.Filled.Download, "Downloads"),
-                Triple(CategoryKind.APK, Icons.Filled.Android, "APK Files"),
-            )
-            tiles.chunked(2).forEach { rowTiles ->
+            gridItems.chunked(3).forEach { rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    rowTiles.forEach { (kind, icon, label) ->
-                        val summary = summaries.firstOrNull { it.kind == kind }
-                        CategoryTile(
-                            icon = icon,
-                            label = label,
-                            subtitle = if (summary != null &&
-                                summary.count > 0
-                            ) {
-                                "${summary.count} • " +
-                                    Format.size(summary.totalBytes)
-                            } else {
-                                null
-                            },
+                    rowItems.forEach { item ->
+                        HomeGridCell(
+                            item = item,
                             modifier = Modifier.weight(1f),
-                        ) { onOpenCategory(kind) }
-                    }
-                    if (rowTiles.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-
-            // SP Player entry: Continue / Favorites / Playlists / Recent
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenPlayerLibrary() },
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Filled.PlayCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    Spacer(Modifier.size(16.dp))
-                    Column {
-                        Text(
-                            "SP Player",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme
-                                .onSecondaryContainer,
-                        )
-                        Text(
-                            "Continue watching/listening, Favorites, " +
-                                "Playlists and Recently Played",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme
-                                .onSecondaryContainer,
                         )
                     }
-                    Spacer(Modifier.weight(1f))
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open SP Player",
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                }
-            }
-
-            // Cleaner entry
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenCleaner() },
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Filled.CleaningServices,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Spacer(Modifier.size(16.dp))
-                    Column {
-                        Text(
-                            "Cleaner",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            "Empty folders, duplicate files, large files — " +
-                                "nothing is deleted without asking you first",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
+                    repeat(3 - rowItems.size) {
+                        Spacer(Modifier.weight(1f))
                     }
-                    Spacer(Modifier.weight(1f))
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open Cleaner",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
                 }
             }
-
-            // WhatsApp Cleaner entry (v1.1.0)
-            HomeEntryCard(
-                icon = Icons.Filled.CleaningServices,
-                title = "WhatsApp Cleaner",
-                subtitle = "WhatsApp / WhatsApp Business media by " +
-                    "category — large, old, duplicate files; Save & " +
-                    "Share old photos/videos; delete goes to the " +
-                    "Recycle Bin, nothing auto-deletes",
-                containerColor = MaterialTheme.colorScheme
-                    .secondaryContainer,
-                contentColor = MaterialTheme.colorScheme
-                    .onSecondaryContainer,
-                onClick = onOpenWhatsAppCleaner,
-            )
-
-            // Recycle Bin entry
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenTrash() },
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Filled.RestoreFromTrash,
-                        contentDescription = null,
-                        modifier = Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                    Spacer(Modifier.size(16.dp))
-                    Column {
-                        Text(
-                            "Recycle Bin",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme
-                                .onTertiaryContainer,
-                        )
-                        Text(
-                            "Restore deleted items — auto-cleaned " +
-                                "after 30 days",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme
-                                .onTertiaryContainer,
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Icon(
-                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Open Recycle Bin",
-                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                    )
-                }
-            }
-
-
-            // Apps / App manager entry
-            HomeEntryCard(
-                icon = Icons.Filled.Apps,
-                title = "Apps",
-                subtitle = "Installed apps — open, app info, " +
-                    "extract APK, uninstall",
-                containerColor = MaterialTheme.colorScheme
-                    .secondaryContainer,
-                contentColor = MaterialTheme.colorScheme
-                    .onSecondaryContainer,
-                onClick = onOpenApps,
-            )
-
-            // Recent files + Favorite folders entry
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                HomeEntryCard(
-                    icon = Icons.Filled.History,
-                    title = "Recent",
-                    subtitle = "Recently opened files",
-                    containerColor = MaterialTheme.colorScheme
-                        .primaryContainer,
-                    contentColor = MaterialTheme.colorScheme
-                        .onPrimaryContainer,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenRecentFavorites(false) },
-                )
-                HomeEntryCard(
-                    icon = Icons.Filled.Star,
-                    title = "Favorites",
-                    subtitle = "Starred folders",
-                    containerColor = MaterialTheme.colorScheme
-                        .tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme
-                        .onTertiaryContainer,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onOpenRecentFavorites(true) },
-                )
-            }
-
-            // Dual-pane entry
-            HomeEntryCard(
-                icon = Icons.Filled.VerticalSplit,
-                title = "Dual pane",
-                subtitle = "Two folders at once — copy/move " +
-                    "between panes",
-                containerColor = MaterialTheme.colorScheme
-                    .secondaryContainer,
-                contentColor = MaterialTheme.colorScheme
-                    .onSecondaryContainer,
-                onClick = onOpenDualPane,
-            )
 
             // Extra clearance above the navigation bar.
             Spacer(Modifier.height(16.dp).navigationBarsPadding())
@@ -546,6 +405,46 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
+                            Icons.Filled.Notifications,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "System Alert Notifications",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Low storage, Recycle Bin, WhatsApp " +
+                                    "data, cleaner suggestions and " +
+                                    "app updates (at most once a day " +
+                                    "each, checked on app open)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant,
+                            )
+                        }
+                        var systemAlerts by remember {
+                            mutableStateOf(
+                                AppPrefs.systemAlertsEnabled(context)
+                            )
+                        }
+                        Switch(
+                            checked = systemAlerts,
+                            onCheckedChange = {
+                                systemAlerts = it
+                                AppPrefs.setSystemAlertsEnabled(
+                                    context, it
+                                )
+                            },
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
                             Icons.Filled.PermMedia,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
@@ -558,7 +457,7 @@ fun HomeScreen(
                             )
                             Text(
                                 "Compact rows in file and WhatsApp " +
-                                    "lists (saved automatically)",
+                                    "file lists (saved automatically)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme
                                     .onSurfaceVariant,
@@ -683,7 +582,7 @@ fun HomeScreen(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.1.0",
+                    "SP File Manager v1.2.0",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -692,22 +591,24 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.1.0:\n\n" +
-                            "• WhatsApp Cleaner inside the app: " +
-                            "categories (incl. Video Notes, Sticker " +
-                            "Packs, Shared Cache), Large / Old / " +
-                            "Duplicate / Status Cache / Old Chat " +
-                            "Backups tools, Save & Share WhatsApp " +
-                            "data, delete via Recycle Bin\n" +
-                            "• App Data Backups are labelled " +
-                            "correctly (stickers/themes/settings, " +
-                            "not chat backups) and never " +
-                            "pre-selected\n" +
-                            "• Open With in file menus, saved " +
-                            "sort/filter choices, Small Cards " +
-                            "compact lists, Currently Playing " +
-                            "indicator in lists, thumbnails in " +
-                            "WhatsApp lists\n\n" +
+                        "What's New in v1.2.0:\n\n" +
+                            "• Back from a WhatsApp Cleaner / " +
+                            "Cleaner list now returns to the " +
+                            "dashboard with results intact — no " +
+                            "more surprise rescans\n" +
+                            "• Home is now a 5 x 3 grid under " +
+                            "the Files section, most-used first, " +
+                            "Cleaner / Recycle Bin / Apps last\n" +
+                            "• Dual Pane drag & drop: drag a " +
+                            "file to the other pane, then tap " +
+                            "Move or Copy\n" +
+                            "• System Alert Notifications " +
+                            "(Settings toggle): low storage, " +
+                            "Recycle Bin, WhatsApp data, cleaner " +
+                            "suggestions, app updates\n" +
+                            "• WhatsApp Cleaner dashboard is " +
+                            "list view only (Small Cards stays " +
+                            "in file lists)\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -723,46 +624,42 @@ fun HomeScreen(
 
 
 @Composable
-private fun HomeEntryCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color,
+private fun HomeGridCell(
+    item: HomeGridItem,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
 ) {
     Card(
-        modifier = modifier.fillMaxWidth().clickable { onClick() },
-        colors = CardDefaults.cardColors(containerColor = containerColor),
+        modifier = modifier
+            .height(112.dp)
+            .clickable { item.onClick() },
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                icon,
+                item.icon,
                 contentDescription = null,
-                modifier = Modifier.size(36.dp),
-                tint = contentColor,
+                modifier = Modifier.size(32.dp),
+                tint = MaterialTheme.colorScheme.primary,
             )
-            Spacer(Modifier.size(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = contentColor,
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor,
-                )
-            }
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = "Open $title",
-                tint = contentColor,
+            Spacer(Modifier.size(8.dp))
+            Text(
+                item.label,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            // Fixed-height line so cells do not jump when counts arrive.
+            Text(
+                item.subtitle ?: " ",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
     }
@@ -894,42 +791,6 @@ private fun VolumeCard(
         }
     }
 }
-
-@Composable
-private fun CategoryTile(
-    icon: ImageVector,
-    label: String,
-    subtitle: String?,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Card(
-        modifier = modifier.clickable { onClick() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(36.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Text(label, style = MaterialTheme.typography.titleSmall)
-            // Fixed-height line so tiles do not jump when counts arrive.
-            Text(
-                subtitle ?: " ",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
 
 /** Set/change the vault PIN (current PIN required when one exists). */
 @Composable

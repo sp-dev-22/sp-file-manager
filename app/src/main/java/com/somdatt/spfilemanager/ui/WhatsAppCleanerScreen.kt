@@ -1,6 +1,7 @@
 package com.somdatt.spfilemanager.ui
 
 import android.os.Handler
+import androidx.activity.compose.BackHandler
 import android.os.Looper
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -71,7 +72,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -101,6 +101,7 @@ import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
+import com.somdatt.spfilemanager.data.SystemAlerts
 import com.somdatt.spfilemanager.data.Thumbnails
 import com.somdatt.spfilemanager.data.Trash
 import com.somdatt.spfilemanager.data.WaCategory
@@ -138,6 +139,28 @@ private enum class WaSort { SIZE, DATE, NAME }
 private enum class WaFilter { ALL, SENT, RECEIVED }
 
 /**
+ * WhatsApp Cleaner session state (v1.2.0 bug fix).
+ *
+ * Scan results, the current dashboard/list view, selection and
+ * duplicate groups live here — outside the composition — so they
+ * survive the screen leaving composition (opening a file in a
+ * viewer, or going Home and coming back). Before this, that state
+ * was plain `remember`, so returning always landed on the Scanning
+ * page and rescanned. Now Back returns to the dashboard/list with
+ * results intact; a rescan happens only from the explicit Rescan
+ * (refresh) button. Totals update in place after delete.
+ */
+private object WaSession {
+    val view = mutableStateOf<WaView>(WaView.Dashboard)
+    val files = mutableStateOf<List<WaFile>?>(null)
+    val rootLabels = mutableStateOf<List<String>>(emptyList())
+    val scanCancelled = mutableStateOf(false)
+    val selected = mutableStateOf<Set<String>>(emptySet())
+    val duplicateGroups =
+        mutableStateOf<List<WhatsAppCleaner.DuplicateGroup>?>(null)
+}
+
+/**
  * WhatsApp Cleaner inside SP File Manager (v1.1.0).
  *
  * Scan -> dashboard -> category/tool list -> select -> Save / Share /
@@ -158,15 +181,15 @@ fun WhatsAppCleanerScreen(
     val snackbar = remember { SnackbarHostState() }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var view by remember { mutableStateOf<WaView>(WaView.Dashboard) }
+    var view by WaSession.view
     var scanning by remember { mutableStateOf(false) }
     var scannedCount by remember { mutableIntStateOf(0) }
-    var files by remember { mutableStateOf<List<WaFile>?>(null) }
-    var rootLabels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var scanCancelled by remember { mutableStateOf(false) }
+    var files by WaSession.files
+    var rootLabels by WaSession.rootLabels
+    var scanCancelled by WaSession.scanCancelled
     var scanJob by remember { mutableStateOf<Job?>(null) }
 
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selected by WaSession.selected
     var sort by remember {
         mutableStateOf(
             WaSort.entries.firstOrNull {
@@ -185,9 +208,7 @@ fun WhatsAppCleanerScreen(
         mutableStateOf(AppPrefs.smallCards(context))
     }
 
-    var duplicateGroups by remember {
-        mutableStateOf<List<WhatsAppCleaner.DuplicateGroup>?>(null)
-    }
+    var duplicateGroups by WaSession.duplicateGroups
     var duplicateScanning by remember { mutableStateOf(false) }
     var duplicateProgress by remember { mutableStateOf("") }
     var duplicateJob by remember { mutableStateOf<Job?>(null) }
@@ -198,6 +219,11 @@ fun WhatsAppCleanerScreen(
     var confirmDelete by remember { mutableStateOf<List<WaFile>?>(null) }
 
     val audioState by AudioService.state.collectAsState()
+
+    BackHandler(enabled = view != WaView.Dashboard) {
+        view = WaView.Dashboard
+        selected = emptySet()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -230,6 +256,12 @@ fun WhatsAppCleanerScreen(
                 rootLabels = result.roots.map { it.label }
                 scanCancelled = result.cancelled
                 scanning = false
+                if (!result.cancelled) {
+                    val total = result.files.sumOf { it.size }
+                    withContext(Dispatchers.IO) {
+                        SystemAlerts.afterWhatsAppScan(context, total)
+                    }
+                }
             }
         }
     }
@@ -686,31 +718,6 @@ fun WhatsAppCleanerScreen(
                                     )
                                 }
                             }
-                        }
-
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    "Small cards",
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
-                                Text(
-                                    "Compact rows in file and WhatsApp lists",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme
-                                        .onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = smallCards,
-                                onCheckedChange = {
-                                    smallCards = it
-                                    AppPrefs.setSmallCards(context, it)
-                                },
-                            )
                         }
 
                         Text(

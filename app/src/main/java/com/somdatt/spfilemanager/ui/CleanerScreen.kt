@@ -59,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,7 @@ import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.Scanner
+import com.somdatt.spfilemanager.data.SystemAlerts
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +89,26 @@ private enum class CleanerTab(
 }
 
 /**
+ * Cleaner session state (v1.2.0 bug fix, same as WhatsApp Cleaner):
+ * scan results and selections live outside the composition, so
+ * opening a file or going Home and coming back does NOT rescan.
+ * A rescan happens only from the explicit refresh button or when a
+ * tab was never scanned. Delete updates the lists in place.
+ */
+private object CleanerSession {
+    val tab = mutableStateOf(CleanerTab.EMPTY)
+    val partialScan = mutableStateOf(false)
+    val emptyFolders =
+        mutableStateOf<List<Cleaner.EmptyFolder>?>(null)
+    val emptySelected = mutableStateOf<Set<String>>(emptySet())
+    val duplicateGroups =
+        mutableStateOf<List<Cleaner.DuplicateGroup>?>(null)
+    val duplicateSelected = mutableStateOf<Set<String>>(emptySet())
+    val largeFiles = mutableStateOf<List<File>?>(null)
+    val largeSelected = mutableStateOf<Set<String>>(emptySet())
+}
+
+/**
  * Safe cleaner: scan -> list -> select -> confirm -> delete.
  * Nothing here auto-deletes, and duplicate deletion keeps one copy always
  * (enforced in Cleaner.deleteDuplicates as well as in this UI).
@@ -98,13 +120,14 @@ fun CleanerScreen(
     onBack: () -> Unit,
     onOpenFile: (File, List<File>) -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var tab by remember { mutableStateOf(CleanerTab.EMPTY) }
+    var tab by CleanerSession.tab
 
     var scanning by remember { mutableStateOf(false) }
     var scannedCount by remember { mutableIntStateOf(0) }
-    var partialScan by remember { mutableStateOf(false) }
+    var partialScan by CleanerSession.partialScan
     var scanJob by remember { mutableStateOf<Job?>(null) }
 
     // Leaving the Cleaner stops any running scan for real: the scan
@@ -116,14 +139,14 @@ fun CleanerScreen(
     var deleteProgress by remember { mutableStateOf<OpProgress?>(null) }
     val progressGeneration = remember { AtomicInteger(0) }
 
-    var emptyFolders by remember { mutableStateOf<List<Cleaner.EmptyFolder>?>(null) }
-    var emptySelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var emptyFolders by CleanerSession.emptyFolders
+    var emptySelected by CleanerSession.emptySelected
 
-    var duplicateGroups by remember { mutableStateOf<List<Cleaner.DuplicateGroup>?>(null) }
-    var duplicateSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var duplicateGroups by CleanerSession.duplicateGroups
+    var duplicateSelected by CleanerSession.duplicateSelected
 
-    var largeFiles by remember { mutableStateOf<List<File>?>(null) }
-    var largeSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var largeFiles by CleanerSession.largeFiles
+    var largeSelected by CleanerSession.largeSelected
 
     var confirmDelete by remember { mutableStateOf<(() -> Unit)?>(null) }
     var confirmText by remember { mutableStateOf("") }
@@ -170,6 +193,10 @@ fun CleanerScreen(
                     group.files.drop(1).map { it.absolutePath }
                 }.toSet()
                 scanning = false
+                val waste = outcome.items.sumOf { it.wastedBytes }
+                withContext(Dispatchers.IO) {
+                    SystemAlerts.afterCleanerScan(context, 0L, waste)
+                }
             }
         }
     }
@@ -191,6 +218,12 @@ fun CleanerScreen(
                 partialScan = outcome.partial
                 largeSelected = emptySet()
                 scanning = false
+                val total = outcome.items.sumOf {
+                    try { it.length() } catch (e: Exception) { 0L }
+                }
+                withContext(Dispatchers.IO) {
+                    SystemAlerts.afterCleanerScan(context, total, 0L)
+                }
             }
         }
     }
@@ -261,11 +294,17 @@ fun CleanerScreen(
         confirmText = "Delete ${targets.size} empty folders? " +
             "They contain no files."
         confirmDelete = {
+            val deletedPaths = targets.map { it.absolutePath }.toSet()
             runDelete(
                 block = { onProgress ->
                     FileOps.delete(targets, onProgress).message
                 },
-                after = { scanEmpty() },
+                after = {
+                    // Update in place — no rescan after delete.
+                    emptyFolders = (emptyFolders ?: emptyList())
+                        .filter { it.dir.absolutePath !in deletedPaths }
+                    emptySelected = emptySet()
+                },
             )
         }
     }
@@ -285,7 +324,18 @@ fun CleanerScreen(
                 block = { onProgress ->
                     Cleaner.deleteDuplicates(groups, selected, onProgress).message
                 },
-                after = { scanDuplicates() },
+                after = {
+                    duplicateGroups = (duplicateGroups ?: emptyList())
+                        .map { group ->
+                            group.copy(
+                                files = group.files.filter {
+                                    it.absolutePath !in selected
+                                }
+                            )
+                        }
+                        .filter { it.files.size > 1 }
+                    duplicateSelected = emptySet()
+                },
             )
         }
     }
@@ -299,11 +349,16 @@ fun CleanerScreen(
             "${Format.size(selectedSize)} will be freed. " +
             "This cannot be undone."
         confirmDelete = {
+            val deletedPaths = targets.map { it.absolutePath }.toSet()
             runDelete(
                 block = { onProgress ->
                     FileOps.delete(targets, onProgress).message
                 },
-                after = { scanLarge() },
+                after = {
+                    largeFiles = (largeFiles ?: emptyList())
+                        .filter { it.absolutePath !in deletedPaths }
+                    largeSelected = emptySet()
+                },
             )
         }
     }
