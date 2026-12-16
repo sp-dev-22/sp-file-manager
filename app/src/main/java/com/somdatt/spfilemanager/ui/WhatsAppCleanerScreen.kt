@@ -95,6 +95,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.somdatt.spfilemanager.data.ScanCancelToken
 import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
@@ -113,8 +114,6 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -188,6 +187,7 @@ fun WhatsAppCleanerScreen(
     var rootLabels by WaSession.rootLabels
     var scanCancelled by WaSession.scanCancelled
     var scanJob by remember { mutableStateOf<Job?>(null) }
+    var scanToken by remember { mutableStateOf<ScanCancelToken?>(null) }
 
     var selected by WaSession.selected
     var sort by remember {
@@ -212,6 +212,9 @@ fun WhatsAppCleanerScreen(
     var duplicateScanning by remember { mutableStateOf(false) }
     var duplicateProgress by remember { mutableStateOf("") }
     var duplicateJob by remember { mutableStateOf<Job?>(null) }
+    var duplicateToken by remember {
+        mutableStateOf<ScanCancelToken?>(null)
+    }
 
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<OpProgress?>(null) }
@@ -225,16 +228,23 @@ fun WhatsAppCleanerScreen(
         selected = emptySet()
     }
 
+    // Cancel buttons set the scan token instead of cancelling the
+    // job: cancelling the job discarded the partial result and
+    // left the UI stuck on "Scanning…" (v1.3.0 fix).
     DisposableEffect(Unit) {
         onDispose {
+            scanToken?.cancelled = true
+            duplicateToken?.cancelled = true
             scanJob?.cancel()
             duplicateJob?.cancel()
         }
     }
 
     fun startScan() {
-        scanJob?.cancel()
-        duplicateJob?.cancel()
+        scanToken?.cancelled = true
+        duplicateToken?.cancelled = true
+        val token = ScanCancelToken()
+        scanToken = token
         scanning = true
         scannedCount = 0
         scanCancelled = false
@@ -242,16 +252,15 @@ fun WhatsAppCleanerScreen(
         selected = emptySet()
         scanJob = scope.launch {
             val result = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
                 WhatsAppCleaner.scan(
                     context,
-                    shouldContinue = { job.isActive },
+                    shouldContinue = { !token.cancelled },
                     onProgress = { count ->
                         mainHandler.post { scannedCount = count }
                     },
                 )
             }
-            if (isActive) {
+            if (scanToken === token) {
                 files = result.files
                 rootLabels = result.roots.map { it.label }
                 scanCancelled = result.cancelled
@@ -272,15 +281,16 @@ fun WhatsAppCleanerScreen(
 
     fun startDuplicates() {
         val all = files ?: return
-        duplicateJob?.cancel()
+        duplicateToken?.cancelled = true
+        val token = ScanCancelToken()
+        duplicateToken = token
         duplicateScanning = true
         duplicateProgress = ""
         duplicateJob = scope.launch {
             val groups = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
                 WhatsAppCleaner.findDuplicates(
                     all,
-                    shouldContinue = { job.isActive },
+                    shouldContinue = { !token.cancelled },
                     onProgress = { done, total ->
                         mainHandler.post {
                             duplicateProgress = "$done / $total files checked"
@@ -288,7 +298,7 @@ fun WhatsAppCleanerScreen(
                     },
                 )
             }
-            if (isActive) {
+            if (duplicateToken === token) {
                 duplicateGroups = groups
                 // Pre-select every copy except the newest in each group.
                 selected = groups.flatMap { group ->
@@ -643,7 +653,9 @@ fun WhatsAppCleanerScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.size(16.dp))
-                        OutlinedButton(onClick = { scanJob?.cancel() }) {
+                        OutlinedButton(
+                            onClick = { scanToken?.cancelled = true }
+                        ) {
                             Text("Cancel scan")
                         }
                     }
@@ -882,7 +894,9 @@ fun WhatsAppCleanerScreen(
                                     }
                                     Spacer(Modifier.size(16.dp))
                                     OutlinedButton(
-                                        onClick = { duplicateJob?.cancel() }
+                                        onClick = {
+                                            duplicateToken?.cancelled = true
+                                        }
                                     ) {
                                         Text("Cancel")
                                     }

@@ -253,6 +253,9 @@ object WhatsAppCleaner {
             }
             if (cancelled) break
         }
+        // Cancel may have landed inside the last walk, after the
+        // loop checks above — report it honestly as cancelled.
+        if (!shouldContinue()) cancelled = true
         return ScanResult(out, roots, cancelled)
     }
 

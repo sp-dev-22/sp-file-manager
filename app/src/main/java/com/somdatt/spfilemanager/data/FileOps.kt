@@ -33,7 +33,6 @@ enum class CategoryKind(val title: String) {
     AUDIO("Audio"),
     DOCUMENTS("Documents"),
     DOWNLOADS("Downloads"),
-    APK("APK Files"),
     LARGE("Large Files"),
 }
 
@@ -306,6 +305,22 @@ data class ScanOutcome<T>(
     val partial: Boolean = false,
     val visited: Int = 0,
 )
+
+/**
+ * Cooperative scan cancellation (v1.3.0 fix).
+ *
+ * The Cancel button must set [cancelled] on the running scan's
+ * token instead of cancelling the coroutine job: cancelling the
+ * job made withContext throw CancellationException and discarded
+ * the partial result, so the completion code that clears the
+ * "Scanning…" state never ran and the UI stayed stuck. With a
+ * token, the scan loop polls shouldContinue, returns its partial
+ * result normally, and the UI updates cleanly.
+ */
+class ScanCancelToken {
+    @Volatile
+    var cancelled: Boolean = false
+}
 
 /** One-pass category count + total size for the Home tiles. */
 data class CategorySummary(
@@ -814,13 +829,6 @@ object Scanner {
                     shouldContinue = shouldContinue,
                 )
             }
-            CategoryKind.APK -> mediaStoreEntries(
-                context,
-                filesUri,
-                "${MediaStore.MediaColumns.DATA} LIKE ?",
-                arrayOf("%.apk"),
-                shouldContinue = shouldContinue,
-            )
             CategoryKind.LARGE -> mediaStoreEntries(
                 context,
                 filesUri,
@@ -877,9 +885,6 @@ object Scanner {
                 val e = FileTypes.extFromName(it.name)
                 e in FileTypes.docExt || e in FileTypes.textExt
             }
-            CategoryKind.APK -> walkEntries(
-                roots, shouldContinue = shouldContinue,
-            ) { FileTypes.extFromName(it.name) == "apk" }
             CategoryKind.DOWNLOADS -> {
                 if (downloadDirs.isEmpty()) {
                     ScanOutcome(emptyList())
@@ -949,7 +954,6 @@ object Scanner {
                         in FileTypes.audioExt -> add(CategoryKind.AUDIO, size)
                         in FileTypes.docExt, in FileTypes.textExt ->
                             add(CategoryKind.DOCUMENTS, size)
-                        "apk" -> add(CategoryKind.APK, size)
                     }
                     if (path.contains("/Download/") ||
                         path.contains("/Downloads/")

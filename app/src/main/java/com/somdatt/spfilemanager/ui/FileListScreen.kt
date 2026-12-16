@@ -128,7 +128,7 @@ import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.FolderStats
 import com.somdatt.spfilemanager.data.OpProgress
 import com.somdatt.spfilemanager.data.PlayerStore
-import com.somdatt.spfilemanager.data.RecentFavorites
+import com.somdatt.spfilemanager.data.FavoriteFolders
 import com.somdatt.spfilemanager.data.ScanOutcome
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Trash
@@ -199,7 +199,7 @@ fun FileListScreen(
     LaunchedEffect(browseDir?.absolutePath) {
         val dir = browseDir
         isFavoriteFolder = dir != null && withContext(Dispatchers.IO) {
-            RecentFavorites.isFavoriteFolder(context, dir)
+            FavoriteFolders.isFavoriteFolder(context, dir)
         }
     }
 
@@ -378,7 +378,6 @@ fun FileListScreen(
         if (entry.isDirectory) {
             onOpenDir(entry.file)
         } else if (ZipOps.isZip(entry.file)) {
-            RecentFavorites.recordOpened(context, entry.file)
             zipTarget = entry
         } else {
             // Sibling list for the viewers: same kind only, converted to
@@ -554,7 +553,7 @@ fun FileListScreen(
                             scope.launch {
                                 val nowFavorite =
                                     withContext(Dispatchers.IO) {
-                                        RecentFavorites
+                                        FavoriteFolders
                                             .toggleFavoriteFolder(
                                                 context, browseDir
                                             )
@@ -810,7 +809,7 @@ fun FileListScreen(
                                                     withContext(
                                                         Dispatchers.IO
                                                     ) {
-                                                        RecentFavorites
+                                                        FavoriteFolders
                                                             .toggleFavoriteFolder(
                                                                 context,
                                                                 entry.file,

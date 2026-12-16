@@ -14,8 +14,8 @@ android {
     applicationId = "com.SomdattPrajapat.SpFileManager"
     minSdk = 26
     targetSdk = 37
-    versionCode = 10
-    versionName = "1.2.0"
+    versionCode = 11
+    versionName = "1.3.0"
   }
 
   signingConfigs {

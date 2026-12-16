@@ -56,14 +56,14 @@ import com.somdatt.spfilemanager.data.CategoryKind
 import com.somdatt.spfilemanager.data.FileKind
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.FileTypes
-import com.somdatt.spfilemanager.data.RecentFavorites
+import com.somdatt.spfilemanager.data.CloudFolder
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.SystemAlerts
 import com.somdatt.spfilemanager.data.Storage
-import com.somdatt.spfilemanager.ui.AppManagerScreen
 import com.somdatt.spfilemanager.ui.AudioPlayerScreen
 import com.somdatt.spfilemanager.ui.DualPaneScreen
-import com.somdatt.spfilemanager.ui.RecentFavoritesScreen
+import com.somdatt.spfilemanager.ui.CloudFolderScreen
+import com.somdatt.spfilemanager.ui.FavoritesScreen
 import com.somdatt.spfilemanager.ui.CleanerScreen
 import com.somdatt.spfilemanager.ui.ClipboardState
 import com.somdatt.spfilemanager.ui.FileListScreen
@@ -350,8 +350,8 @@ private sealed interface Dest {
     data class TextView(val file: File) : Dest
     data object TrashDest : Dest
     data object VaultDest : Dest
-    data object AppsDest : Dest
-    data class RecentFavoritesDest(val favoritesTab: Boolean) : Dest
+    data object FavoritesDest : Dest
+    data class CloudFolderDest(val folder: CloudFolder) : Dest
     data class DualPaneDest(val leftDir: File) : Dest
 }
 
@@ -546,14 +546,6 @@ private fun SpFileManagerApp() {
     }
 
     fun openFile(file: File, siblings: List<File>) {
-        // File-level Recent list (v1.0.5); cheap prefs write, and
-        // vault payloads are never recorded (private paths).
-        if (!file.absolutePath.startsWith(
-                File(context.filesDir, "vault").absolutePath
-            )
-        ) {
-            RecentFavorites.recordOpened(context, file)
-        }
         // Kind from the name only — opening a file must not stat siblings.
         when (FileTypes.kindFromName(file.name)) {
             FileKind.IMAGE -> {
@@ -628,10 +620,8 @@ private fun SpFileManagerApp() {
             },
             onOpenTrash = { push(Dest.TrashDest) },
             onVaultTrigger = { vaultAuthOpen = true },
-            onOpenApps = { push(Dest.AppsDest) },
-            onOpenRecentFavorites = { favorites ->
-                push(Dest.RecentFavoritesDest(favorites))
-            },
+            onOpenFavorites = { push(Dest.FavoritesDest) },
+            onOpenCloudFolder = { push(Dest.CloudFolderDest(it)) },
             onOpenDualPane = {
                 push(Dest.DualPaneDest(Storage.primaryRoot()))
             },
@@ -749,15 +739,14 @@ private fun SpFileManagerApp() {
             onOpenFile = { file, siblings -> openFile(file, siblings) },
         )
 
-        Dest.AppsDest -> AppManagerScreen(
+        Dest.FavoritesDest -> FavoritesScreen(
             onBack = { pop() },
+            onOpenDir = { navigateToDir(it) },
         )
 
-        is Dest.RecentFavoritesDest -> RecentFavoritesScreen(
-            initialTabFavorites = dest.favoritesTab,
+        is Dest.CloudFolderDest -> CloudFolderScreen(
+            folder = dest.folder,
             onBack = { pop() },
-            onOpenFile = { file, siblings -> openFile(file, siblings) },
-            onOpenDir = { navigateToDir(it) },
         )
 
         is Dest.DualPaneDest -> DualPaneScreen(

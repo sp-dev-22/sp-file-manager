@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,14 +69,13 @@ import com.somdatt.spfilemanager.data.Cleaner
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
+import com.somdatt.spfilemanager.data.ScanCancelToken
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.SystemAlerts
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -129,11 +129,25 @@ fun CleanerScreen(
     var scannedCount by remember { mutableIntStateOf(0) }
     var partialScan by CleanerSession.partialScan
     var scanJob by remember { mutableStateOf<Job?>(null) }
+    var scanToken by remember { mutableStateOf<ScanCancelToken?>(null) }
 
     // Leaving the Cleaner stops any running scan for real: the scan
-    // functions poll shouldContinue, tied to the cancelled job.
+    // functions poll shouldContinue, tied to the token. The Cancel
+    // button sets the token instead of cancelling the job —
+    // cancelling the job discarded the partial result and left the
+    // UI stuck on "Scanning…" (v1.3.0 fix).
     DisposableEffect(Unit) {
-        onDispose { scanJob?.cancel() }
+        onDispose {
+            scanToken?.cancelled = true
+            scanJob?.cancel()
+        }
+    }
+
+    fun newScanToken(): ScanCancelToken {
+        scanToken?.cancelled = true
+        val token = ScanCancelToken()
+        scanToken = token
+        return token
     }
     var busy by remember { mutableStateOf(false) }
     var deleteProgress by remember { mutableStateOf<OpProgress?>(null) }
@@ -152,18 +166,17 @@ fun CleanerScreen(
     var confirmText by remember { mutableStateOf("") }
 
     fun scanEmpty() {
-        scanJob?.cancel()
+        val token = newScanToken()
         scanning = true
         scannedCount = 0
         scanJob = scope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
                 Cleaner.scanEmptyFoldersOutcome(
                     roots,
-                    shouldContinue = { job.isActive },
+                    shouldContinue = { !token.cancelled },
                 ) { scannedCount = it }
             }
-            if (isActive) {
+            if (scanToken === token) {
                 emptyFolders = outcome.items
                 partialScan = outcome.partial
                 emptySelected = emptySet()
@@ -173,18 +186,17 @@ fun CleanerScreen(
     }
 
     fun scanDuplicates() {
-        scanJob?.cancel()
+        val token = newScanToken()
         scanning = true
         scannedCount = 0
         scanJob = scope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
                 Cleaner.scanDuplicatesOutcome(
                     roots,
-                    shouldContinue = { job.isActive },
+                    shouldContinue = { !token.cancelled },
                 ) { scannedCount = it }
             }
-            if (isActive) {
+            if (scanToken === token) {
                 duplicateGroups = outcome.items
                 partialScan = outcome.partial
                 // Pre-selected: every copy except the first in each group.
@@ -202,18 +214,17 @@ fun CleanerScreen(
     }
 
     fun scanLarge() {
-        scanJob?.cancel()
+        val token = newScanToken()
         scanning = true
         scannedCount = 0
         scanJob = scope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
                 Cleaner.scanLargeFilesOutcome(
                     roots,
-                    shouldContinue = { job.isActive },
+                    shouldContinue = { !token.cancelled },
                 ) { scannedCount = it }
             }
-            if (isActive) {
+            if (scanToken === token) {
                 largeFiles = outcome.items
                 partialScan = outcome.partial
                 largeSelected = emptySet()
@@ -472,8 +483,9 @@ fun CleanerScreen(
 
             if (!scanning && partialScan) {
                 Text(
-                    "Partial results — storage is very large, so the " +
-                        "scan stopped at its safety limit.",
+                    "Partial results — the scan stopped before " +
+                        "finishing (cancelled, or storage is very " +
+                        "large and it hit its safety limit).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
@@ -503,6 +515,12 @@ fun CleanerScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Spacer(Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = { scanToken?.cancelled = true }
+                        ) {
+                            Text("Cancel scan")
+                        }
                     }
                 }
                 return@Column

@@ -98,7 +98,7 @@ import com.somdatt.spfilemanager.data.FileEntry
 import com.somdatt.spfilemanager.data.FileOps
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.OpProgress
-import com.somdatt.spfilemanager.data.RecentFavorites
+import com.somdatt.spfilemanager.data.FavoriteFolders
 import com.somdatt.spfilemanager.data.Scanner
 import com.somdatt.spfilemanager.data.Trash
 import java.io.File
@@ -873,7 +873,7 @@ private fun Pane(
     LaunchedEffect(pane.dir.absolutePath, pane.refreshKey, showHidden) {
         pane.loading = true
         pane.favorite = withContext(Dispatchers.IO) {
-            RecentFavorites.isFavoriteFolder(context, pane.dir)
+            FavoriteFolders.isFavoriteFolder(context, pane.dir)
         }
         val outcome = withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
@@ -979,7 +979,7 @@ private fun Pane(
                 onActivate()
                 scope.launch {
                     val nowFavorite = withContext(Dispatchers.IO) {
-                        RecentFavorites.toggleFavoriteFolder(
+                        FavoriteFolders.toggleFavoriteFolder(
                             context, pane.dir
                         )
                     }

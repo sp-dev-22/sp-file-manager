@@ -1,5 +1,8 @@
 package com.somdatt.spfilemanager.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -19,9 +22,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Android
-import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VerticalSplit
 import androidx.compose.material.icons.filled.CleaningServices
@@ -57,6 +60,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,6 +70,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +79,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.somdatt.spfilemanager.data.AppPrefs
 import com.somdatt.spfilemanager.data.CategoryKind
+import com.somdatt.spfilemanager.data.CloudFolder
+import com.somdatt.spfilemanager.data.CloudFolders
 import com.somdatt.spfilemanager.data.VaultTrigger
 import com.somdatt.spfilemanager.data.Format
 import com.somdatt.spfilemanager.data.CategorySummary
@@ -83,6 +91,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -103,8 +112,8 @@ fun HomeScreen(
     onRecycleBinChange: (Boolean) -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onVaultTrigger: () -> Unit = {},
-    onOpenApps: () -> Unit = {},
-    onOpenRecentFavorites: (Boolean) -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    onOpenCloudFolder: (CloudFolder) -> Unit = {},
     onOpenDualPane: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -112,6 +121,36 @@ fun HomeScreen(
     var showSettings by remember { mutableStateOf(false) }
     var vaultTrigger by remember {
         mutableStateOf(AppPrefs.vaultTrigger(context))
+    }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    // Cloud folders (v1.3.0 SAF experiment): user-picked Drive /
+    // provider folders with persistent URI permission.
+    var cloudFolders by remember {
+        mutableStateOf(CloudFolders.list(context))
+    }
+    var removeCloudTarget by remember { mutableStateOf<CloudFolder?>(null) }
+    val cloudFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val added = withContext(Dispatchers.IO) {
+                    CloudFolders.add(context, uri)
+                }
+                if (added != null) {
+                    cloudFolders = CloudFolders.list(context)
+                    snackbar.showSnackbar(
+                        "Cloud folder added: ${added.name}"
+                    )
+                } else {
+                    snackbar.showSnackbar(
+                        "Could not add that folder — the provider " +
+                            "did not grant lasting access"
+                    )
+                }
+            }
+        }
     }
     // Secret-trigger tap counters (title triple-tap / storage-bar 5 taps).
     var titleTapCount by remember { mutableStateOf(0) }
@@ -159,6 +198,9 @@ fun HomeScreen(
         // Consume system-bar insets so content never sits under the
         // Android navigation bar (edge-to-edge is on in MainActivity).
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = {
+            SnackbarHost(snackbar, modifier = Modifier.navigationBarsPadding())
+        },
         topBar = {
             TopAppBar(
                 // App title — single identifiable spot (the v1.1
@@ -212,10 +254,70 @@ fun HomeScreen(
                 }
             }
 
-            // Section grid (v1.2.0): 5 rows x 3 columns under the
+            // Cloud folders (v1.3.0): saved SAF folders sit with the
+            // storage entries, not as grid tiles.
+            cloudFolders.forEach { folder ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenCloudFolder(folder) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 16.dp, end = 8.dp,
+                            top = 12.dp, bottom = 12.dp,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Filled.Cloud,
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                folder.name,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                "Cloud folder — tap to browse",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme
+                                    .colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = {
+                            removeCloudTarget = folder
+                        }) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription =
+                                    "Remove cloud folder",
+                            )
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { cloudFolderPicker.launch(null) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text("Add cloud folder (Google Drive…)")
+            }
+
+            // Section grid: 4 rows x 3 columns (12 tiles) under the
             // full-width Files/storage section above, ordered by
             // usage — most-used first, least-used (Cleaner, Recycle
-            // Bin, Apps, Settings) in the last rows.
+            // Bin, Settings) in the last row. Recent, Apps and the
+            // APK Files category were removed in v1.3.0.
             val categorySubtitle = { kind: CategoryKind ->
                 val summary = summaries.firstOrNull { it.kind == kind }
                 if (summary != null && summary.count > 0) {
@@ -239,7 +341,7 @@ fun HomeScreen(
                     Icons.Filled.MusicNote, "Audio",
                     categorySubtitle(CategoryKind.AUDIO),
                 ) { onOpenCategory(CategoryKind.AUDIO) },
-                // Row 2 — documents and quick return
+                // Row 2 — documents, downloads, favorites
                 HomeGridItem(
                     Icons.Filled.Description, "Documents",
                     categorySubtitle(CategoryKind.DOCUMENTS),
@@ -249,14 +351,10 @@ fun HomeScreen(
                     categorySubtitle(CategoryKind.DOWNLOADS),
                 ) { onOpenCategory(CategoryKind.DOWNLOADS) },
                 HomeGridItem(
-                    Icons.Filled.History, "Recent",
-                    "Opened files",
-                ) { onOpenRecentFavorites(false) },
-                // Row 3 — favorites, player, two folders
-                HomeGridItem(
                     Icons.Filled.Star, "Favorites",
                     "Starred folders",
-                ) { onOpenRecentFavorites(true) },
+                ) { onOpenFavorites() },
+                // Row 3 — player, two folders, WhatsApp
                 HomeGridItem(
                     Icons.Filled.PlayCircle, "SP Player",
                     "Continue / playlists",
@@ -265,28 +363,19 @@ fun HomeScreen(
                     Icons.Filled.VerticalSplit, "Dual Pane",
                     "Two folders, drag & drop",
                 ) { onOpenDualPane() },
-                // Row 4 — WhatsApp, APKs, cleaner
                 HomeGridItem(
                     Icons.Filled.CleaningServices, "WhatsApp Cleaner",
                     "Media by category",
                 ) { onOpenWhatsAppCleaner() },
-                HomeGridItem(
-                    Icons.Filled.Android, "APK Files",
-                    categorySubtitle(CategoryKind.APK),
-                ) { onOpenCategory(CategoryKind.APK) },
+                // Row 4 — least used last
                 HomeGridItem(
                     Icons.Filled.CleaningServices, "Cleaner",
                     "Empty / duplicates / large",
                 ) { onOpenCleaner() },
-                // Row 5 — least used last
                 HomeGridItem(
                     Icons.Filled.RestoreFromTrash, "Recycle Bin",
                     "Restore deleted items",
                 ) { onOpenTrash() },
-                HomeGridItem(
-                    Icons.Filled.Apps, "Apps",
-                    "Installed apps",
-                ) { onOpenApps() },
                 HomeGridItem(
                     Icons.Filled.Settings, "Settings",
                     "Alerts, vault, display",
@@ -577,12 +666,50 @@ fun HomeScreen(
         }
     }
 
+    removeCloudTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { removeCloudTarget = null },
+            title = {
+                Text(
+                    "Remove cloud folder?",
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            },
+            text = {
+                Text(
+                    "\"${folder.name}\" will be removed from Home " +
+                        "and this app's access to it will be " +
+                        "released. Your files in the cloud are " +
+                        "not deleted.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    removeCloudTarget = null
+                    CloudFolders.remove(context, folder)
+                    cloudFolders = CloudFolders.list(context)
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            "Cloud folder removed: ${folder.name}"
+                        )
+                    }
+                }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeCloudTarget = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showAbout) {
         AlertDialog(
             onDismissRequest = { showAbout = false },
             title = {
                 Text(
-                    "SP File Manager v1.2.0",
+                    "SP File Manager v1.3.0",
                     style = MaterialTheme.typography.titleLarge,
                 )
             },
@@ -591,24 +718,25 @@ fun HomeScreen(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                 ) {
                     Text(
-                        "What's New in v1.2.0:\n\n" +
-                            "• Back from a WhatsApp Cleaner / " +
-                            "Cleaner list now returns to the " +
-                            "dashboard with results intact — no " +
-                            "more surprise rescans\n" +
-                            "• Home is now a 5 x 3 grid under " +
-                            "the Files section, most-used first, " +
-                            "Cleaner / Recycle Bin / Apps last\n" +
-                            "• Dual Pane drag & drop: drag a " +
-                            "file to the other pane, then tap " +
-                            "Move or Copy\n" +
-                            "• System Alert Notifications " +
-                            "(Settings toggle): low storage, " +
-                            "Recycle Bin, WhatsApp data, cleaner " +
-                            "suggestions, app updates\n" +
-                            "• WhatsApp Cleaner dashboard is " +
-                            "list view only (Small Cards stays " +
-                            "in file lists)\n\n" +
+                        "What's New in v1.3.0:\n\n" +
+                            "• Cloud folders (experiment): tap " +
+                            "\"Add cloud folder\" on Home and pick " +
+                            "a Google Drive (or other storage app) " +
+                            "folder — browse, open, download to " +
+                            "phone, rename, delete and create " +
+                            "folders inside it. No account or " +
+                            "sign-in inside this app; access is " +
+                            "only to the folder you pick\n" +
+                            "• Scan Cancel button fixed: " +
+                            "WhatsApp Cleaner and Cleaner scans " +
+                            "now really stop and show partial " +
+                            "results (Cleaner got a Cancel " +
+                            "button too)\n" +
+                            "• Simpler Home: Recent, Apps and " +
+                            "APK Files sections removed — Home " +
+                            "is now a 4 x 3 grid. Tapping an " +
+                            ".apk file still offers Install, " +
+                            "and SP Player history is untouched\n\n" +
                             "SP File Manager is a separate app from SP Launcher, " +
                             "so the launcher stays light and stable.",
                         style = MaterialTheme.typography.bodyMedium,

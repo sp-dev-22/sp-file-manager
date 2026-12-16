@@ -5,8 +5,37 @@ so the Launcher stays light and stable. Kotlin + Jetpack Compose
 (Material 3), no third-party libraries (no Coil, no Media3) — everything
 uses Android's built-in APIs.
 
-**Version:** 1.2.0 (versionCode 10) · **Package:** `com.SomdattPrajapat.SpFileManager`
+**Version:** 1.3.0 (versionCode 11) · **Package:** `com.SomdattPrajapat.SpFileManager`
 **Min Android:** 8.0 (API 26) · Built to run well on Android 12 Go / low RAM.
+
+## What's new in v1.3.0
+
+- **Cloud folders (experiment, SAF)** — Home → "Add cloud folder"
+  opens the system picker; pick a Google Drive folder (or any
+  other storage app's folder) and it stays on Home with lasting
+  access to exactly that folder. Browse sub-folders, open files
+  in their apps, download/copy to the phone
+  (`Download/SP Cloud Downloads/`), rename, delete (with
+  confirmation) and create folders. No OAuth, API key or sign-in
+  inside this app — the provider app (e.g. Google Drive) handles
+  the account and network, so cloud files need internet and the
+  Drive app installed/signed in. Google-native Docs/Sheets open
+  in their apps rather than editing here. Uploading local files
+  is not in this version yet. Removing a cloud folder on Home
+  releases access; cloud files are never deleted by removing it.
+- **Scan Cancel button fixed** — WhatsApp Cleaner and Cleaner
+  scans now really stop when Cancel is tapped and show partial
+  results; Cleaner gained a Cancel button too. (Root cause: the
+  button cancelled the coroutine job, which discarded the partial
+  result and left the UI stuck on "Scanning…".)
+- **Simpler Home (sections removed)** — Recent, Apps (app
+  manager/APK extraction/apps JSON export, and its
+  `QUERY_ALL_PACKAGES` permission) and the APK Files category
+  are gone; Home is a 4 x 3 grid (Photos, Videos, Audio,
+  Documents, Downloads, Favorites, SP Player, Dual Pane,
+  WhatsApp Cleaner, Cleaner, Recycle Bin, Settings). Favorites
+  is its own screen now. Tapping an `.apk` file still offers
+  Install, and SP Player's history/continue list is untouched.
 
 ## What's new in v1.2.0
 
@@ -259,8 +288,12 @@ uses Android's built-in APIs.
   breadcrumb path, back handling. Lazy: only the opened folder's direct
   children are read.
 - **Categories** — Images, Videos, Audio, Documents (PDF/Text), Downloads,
-  APK Files, Large Files — from MediaStore, with a bounded filesystem
+  Large Files — from MediaStore, with a bounded filesystem
   fallback only when needed.
+- **Cloud folders (SAF)** — add a Google Drive / other provider
+  folder from Home; browse, open, download to phone, rename,
+  delete (confirmed), new folder. Access is only to folders you
+  pick; no account/sign-in inside the app.
 - **File operations** — Copy, Move (cut → open a folder → "Paste here"),
   Rename, Delete (with confirmation), Share (FileProvider), New Folder,
   multi-select (long-press), Search (recursive, on demand), Sort
@@ -294,15 +327,13 @@ uses Android's built-in APIs.
   - The cleaner never touches `Android/data` or `Android/obb`.
 - **Open with / Install** — unknown types get Open with / Share; tapping
   an APK offers Install (system installer).
-- **Apps** — app manager (search/filter/sort, open, app info,
-  extract APK/.apks, uninstall, export current/all apps list JSON).
-- **Recent files + Favorite folders** — opened-file history and
-  starred folders on Home.
+- **Favorite folders** — starred folders on Home.
 - **Dual pane** — two folders at once with copy/move between panes;
   destination folder blinks while files are selected, with an ⓘ guide.
-- **Home screen** — storage usage (free/total + progress bar), category
-  tiles, Internal/SD entry, SP Player, Cleaner, Recycle Bin, Apps,
-  Recent, Favorites, Dual pane, Settings, About / What's New.
+- **Home screen** — storage usage (free/total + progress bar), cloud
+  folders, 4 x 3 section grid (Photos, Videos, Audio, Documents,
+  Downloads, Favorites, SP Player, Dual Pane, WhatsApp Cleaner,
+  Cleaner, Recycle Bin, Settings), About / What's New.
 
 ## Why the permission?
 
